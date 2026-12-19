@@ -64,22 +64,44 @@ function wait_until_ready() {
   return 0
 }
 
-# Function to wait until server is finished
+# How long a stopped server may take to shut down before it is killed. A
+# shutdown runs a last checkpoint, which with a cloud store (EloqStore, RocksDB
+# Cloud) uploads to the bucket that the next scenario deletes: a server killed
+# in the middle of an upload can leave an object that lands after
+# `aws s3 rb --force` has listed the bucket, which then fails with
+# BucketNotEmpty. Shutdowns take a few seconds; this only bounds a hang.
+STOP_GRACE_SECONDS=60
+
+# Print the pids of the eloqkv processes still running (not zombies).
+function live_eloqkv_pids() {
+  ps -eo pid=,stat=,comm= | awk '$3 == "eloqkv" && $2 !~ /^Z/ {print $1}'
+}
+
+# Stop every eloqkv process and wait until none is left: ask each to shut
+# down, give it STOP_GRACE_SECONDS to finish, and kill only one still running
+# after that.
 function wait_until_finished() {
   local timeout=300
   local elapsed=0
   local interval=1
   local live_pids
 
-  # First, forcefully kill any remaining eloqkv processes.
   # pkill matches by process name, not command line, so it won't
   # accidentally kill the bash scripts that have eloqkv in their path.
   pkill -x eloqkv 2>/dev/null || true
-  sleep 2
-  pkill -9 -x eloqkv 2>/dev/null || true
+  while [[ -n $(live_eloqkv_pids) ]] && ((elapsed < STOP_GRACE_SECONDS)); do
+    sleep $interval
+    elapsed=$((elapsed + interval))
+  done
+  if [[ -n $(live_eloqkv_pids) ]]; then
+    echo "eloqkv still running ${STOP_GRACE_SECONDS}s after SIGTERM; killing it."
+    ps -eo pid,ppid,stat,comm,args | awk '$4 == "eloqkv" {print}'
+    pkill -9 -x eloqkv 2>/dev/null || true
+  fi
 
+  elapsed=0
   while true; do
-    live_pids=$(ps -eo pid=,stat=,comm= | awk '$3 == "eloqkv" && $2 !~ /^Z/ {print $1}')
+    live_pids=$(live_eloqkv_pids)
     if [[ -z "${live_pids}" ]]; then
       break
     fi
@@ -277,11 +299,39 @@ function stop_cluster() {
       kill "$pid" 2>/dev/null || true
     fi
   done
+  wait_until_finished
+  # The log service goes last, once no member can still be writing to it, and
+  # is waited for like the members: the next scenario's start_log_service
+  # deletes its directory and takes its port.
   if [[ -n ${LOG_SERVICE_PID:-} ]]; then
-    kill "${LOG_SERVICE_PID}" 2>/dev/null || true
+    stop_log_service "${LOG_SERVICE_PID}"
     LOG_SERVICE_PID=
   fi
-  wait_until_finished
+}
+
+# Succeed if a process is running: it exists and is not a zombie.
+#   process_running <pid>
+function process_running() {
+  local stat
+  stat=$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')
+  [[ -n $stat && $stat != Z* ]]
+}
+
+# Stop the log service started by start_log_service: ask it to shut down, give
+# it STOP_GRACE_SECONDS, kill it if it is still running, and reap it.
+#   stop_log_service <pid>
+function stop_log_service() {
+  local pid=$1 elapsed=0
+  kill "$pid" 2>/dev/null || true
+  while process_running "$pid" && ((elapsed < STOP_GRACE_SECONDS)); do
+    sleep 1
+    elapsed=$((elapsed + 1))
+  done
+  if process_running "$pid"; then
+    echo "log service still running ${STOP_GRACE_SECONDS}s after SIGTERM; killing it."
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
 }
 
 # Bring up a cluster, run the tcl suite against it, then tear it down.

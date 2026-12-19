@@ -855,7 +855,7 @@ void RedisServiceImpl::GetReplicaNodesStatus(
     {
         for (auto &node : nodes)
         {
-            if (node.is_candidate_)
+            if (node.IsCandidate())
             {
                 auto it = nodes_status.try_emplace(ng_id);
                 auto &ref1 = it.first->second.emplace_back();
