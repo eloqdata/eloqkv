@@ -992,15 +992,17 @@ void RedisServiceImpl::GetNodeSlotsInfo(
         }
 
         // map buckets to slots
-        assert(txservice::total_range_buckets == 1024);
+        constexpr uint32_t kSlots = 16384;
+        constexpr uint32_t kSlotsPerBucket =
+            kSlots / txservice::total_range_buckets;
         std::vector<uint32_t> slot_ids;
-        // slots count is 16 times of bucket count
-        slot_ids.reserve(bucket_ids.size() * 16);
+        slot_ids.reserve(bucket_ids.size() * kSlotsPerBucket);
         for (uint16_t bucket_id : bucket_ids)
         {
-            for (int i = 0; i < 16; i++)
+            for (uint32_t slot_id = bucket_id; slot_id < kSlots;
+                 slot_id += txservice::total_range_buckets)
             {
-                slot_ids.push_back(bucket_id + i * 1024);
+                slot_ids.push_back(slot_id);
             }
         }
 
