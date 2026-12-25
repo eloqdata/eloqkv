@@ -1479,6 +1479,11 @@ struct SetCommand : public StringCommand
         return false;
     }
 
+    uint64_t TTLToSet() const override
+    {
+        return obj_expire_ts_;
+    }
+
     txservice::ExecResult ExecuteOn(const txservice::TxObject &object) override;
 
     txservice::TxObject *CommitOn(txservice::TxObject *obj_ptr) override;
@@ -7678,6 +7683,11 @@ public:
         return false;
     }
 
+    uint64_t TTLToSet() const override
+    {
+        return expire_ts_;
+    }
+
     uint64_t expire_ts_;
     bool is_persist_;
     // create this cmd when ttl is reset and write to log, so kv can be skipped
@@ -7790,6 +7800,11 @@ public:
     bool WillSetTTL() const override
     {
         return true;
+    }
+
+    uint64_t TTLToSet() const override
+    {
+        return expire_ts_;
     }
 
     void OutputResult(OutputHandler *reply) const override;
