@@ -125,7 +125,10 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
   lock on it, so a flush commits either before that read or after the entry
   exists. A cached epoch only rises.
 - Every server has a cache of its own. A flush, token refresh, or deletion on
-  one server does not update the caches of others.
+  one server does not update the caches of others. A flush therefore reads the
+  token again in its own transaction and fails if it was replaced or deleted.
+- When a server finds that the token of a connection is no longer valid, the
+  connection has to log in again.
 - The GC service must stop before Data Substrate because it may have outstanding
   engine requests.
 

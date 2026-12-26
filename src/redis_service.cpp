@@ -2831,22 +2831,53 @@ bool RedisServiceImpl::ExecuteFlushDBCommand(
 {
     if (ctx && ctx->ns != "default" && !ctx->ns.empty() && ctx->ns_meta)
     {
+        // Read the token again: this server's cache may still hold one that
+        // another server has replaced, or whose namespace it has deleted.
+        EloqKey t_key =
+            EloqKey::Raw("t:" + std::string(ctx->ns_meta->token.RawView()));
+        GetCommand get_t_cmd;
+        ObjectCommandTxRequest get_t_req(namespace_table_name_.get(),
+                                         &t_key,
+                                         &get_t_cmd,
+                                         /*auto_commit=*/false,
+                                         /*always_redirect=*/true,
+                                         txm);
+        bool success = SendTxRequestAndWaitResult(txm, &get_t_req, nullptr);
+        if (!success || get_t_cmd.result_.err_code_ != RD_OK ||
+            get_t_cmd.result_.str_ != ctx->ns_meta->encoded_id)
+        {
+            if (auto_commit)
+                AbortTx(txm);
+            output->OnError("Failed to verify the namespace token");
+            return false;
+        }
+
         // Increment the stored epoch instead of writing the cached one plus 1:
         // if another flush has just raised it, that would be the same epoch
         // again or an older one, whose keys would come back.
         EloqKey e_key = EloqKey::Raw("e:" + ctx->ns_meta->encoded_id);
+        auto increment_epoch = [&](IntOpCommand &cmd) -> bool
+        {
+            ObjectCommandTxRequest incr_req(namespace_table_name_.get(),
+                                            &e_key,
+                                            &cmd,
+                                            /*auto_commit=*/false,
+                                            /*always_redirect=*/true,
+                                            txm);
+            return SendTxRequestAndWaitResult(txm, &incr_req, nullptr) &&
+                   cmd.result_.err_code_ == RD_OK;
+        };
         IntOpCommand incr_e_cmd(1);
-        ObjectCommandTxRequest incr_e_req(namespace_table_name_.get(),
-                                          &e_key,
-                                          &incr_e_cmd,
-                                          /*auto_commit=*/false,
-                                          /*always_redirect=*/true,
-                                          txm);
-        bool success = SendTxRequestAndWaitResult(txm, &incr_e_req, nullptr);
-        // Epochs start at 1. A result of 1 means that there was none: the
-        // namespace has been deleted meanwhile.
-        if (!success || incr_e_cmd.result_.err_code_ != RD_OK ||
-            incr_e_cmd.result_.int_val_ <= 1)
+        IntOpCommand incr_from_1_cmd(1);
+        success = increment_epoch(incr_e_cmd);
+        int64_t stored_epoch = incr_e_cmd.result_.int_val_;
+        if (success && stored_epoch == 1)
+        {
+            // There was no stored epoch, which stands for epoch 1.
+            success = increment_epoch(incr_from_1_cmd);
+            stored_epoch = incr_from_1_cmd.result_.int_val_;
+        }
+        if (!success)
         {
             if (auto_commit)
                 AbortTx(txm);
@@ -2854,7 +2885,7 @@ bool RedisServiceImpl::ExecuteFlushDBCommand(
             return false;
         }
 
-        const uint64_t new_epoch = incr_e_cmd.result_.int_val_;
+        const uint64_t new_epoch = stored_epoch;
         const uint64_t old_epoch = new_epoch - 1;
 
         // Write GC record atomically in the same transaction
