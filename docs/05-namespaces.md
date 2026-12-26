@@ -64,8 +64,8 @@ cluster mode.
 - **Delete:** atomically remove the live metadata and write a GC marker for the
   current physical prefix. Data becomes unreachable at commit without waiting
   for physical deletion.
-- **Flush:** atomically increment the epoch and write a GC marker for the prior
-  prefix. Both `FLUSHDB` and `FLUSHALL` take this path inside a non-default
+- **Flush:** increment the stored epoch and write a GC marker for the prior
+  prefix in one transaction, then raise the cached epoch. Both `FLUSHDB` and `FLUSHALL` take this path inside a non-default
   namespace, making the logical flush independent of namespace size.
 
 The id keeps data keys independent of a renameable/display name, while the
@@ -99,6 +99,10 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
   or a removed token.
 - Per-command metadata refresh makes an epoch change visible to existing
   connections without rebinding them manually.
+- The cached epoch is never older than the last flush that has replied. A login
+  caches the epoch before its read transaction releases the lock on it, so a
+  flush commits either before that read or after the entry exists. A cached
+  epoch only rises.
 - The GC service must stop before Data Substrate because it may have outstanding
   engine requests.
 
