@@ -65,8 +65,9 @@ cluster mode.
   current physical prefix. Data becomes unreachable at commit without waiting
   for physical deletion.
 - **Flush:** increment the stored epoch and write a GC marker for the prior
-  prefix in one transaction, then raise the cached epoch. Both `FLUSHDB` and `FLUSHALL` take this path inside a non-default
-  namespace, making the logical flush independent of namespace size.
+  prefix in one transaction, then raise the cached epoch. Both `FLUSHDB` and
+  `FLUSHALL` take this path inside a non-default namespace, making the logical
+  flush independent of namespace size.
 
 The id keeps data keys independent of a renameable/display name, while the
 epoch makes logical invalidation an atomic metadata operation. Space
