@@ -5131,6 +5131,20 @@ bool RedisServiceImpl::IsRecordTTLExpired(
     return false;
 }
 
+/**
+ * @brief Returns the part of a glob pattern before its first special character.
+ * Every key that matches the pattern starts with it.
+ * @param pattern The pattern of a SCAN or KEYS command.
+ * @return The prefix, a view into @p pattern. Empty if the pattern starts with
+ * a special character or has none.
+ */
+static std::string_view PatternPrefix(std::string_view pattern)
+{
+    const size_t pos = pattern.find_first_of("*?[\\");
+    return pos == std::string_view::npos ? std::string_view()
+                                         : pattern.substr(0, pos);
+}
+
 bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                                       TransactionExecution *txm,
                                       const TableName *redis_table_name,
@@ -5151,24 +5165,14 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
 
     if (has_ns)
     {
-        std::string_view prefix = "";
-        bool has_prefix = false;
-        if (!pattern.empty())
-        {
-            size_t pos = pattern.find('*');
-            if (pos != std::string_view::npos && pos != 0)
-            {
-                prefix = pattern.substr(0, pos);
-                has_prefix = true;
-            }
-        }
+        std::string_view prefix = PatternPrefix(pattern);
 
         std::string start_key_str = ComposeNamespaceKey(ns, prefix);
         prefix_key = EloqKey::Raw(start_key_str);
         start_tx_key = TxKey(&prefix_key);
         start_inclusive = true;
 
-        if (has_prefix)
+        if (!prefix.empty())
         {
             std::string prefix_next = std::string(prefix);
             bool increased = false;
@@ -5206,45 +5210,35 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
     }
     else
     {
-        if (!pattern.empty())
+        std::string_view prefix = PatternPrefix(pattern);
+        if (!prefix.empty())
         {
-            size_t pos = pattern.find('*');
-            if (pos != std::string_view::npos && pos != 0)
+            prefix_key = EloqKey::Raw(prefix);
+
+            start_tx_key = TxKey(&prefix_key);
+            start_inclusive = true;
+
+            std::string prefix_next = std::string(prefix);
+            bool increased = false;
+            for (int i = static_cast<int>(prefix_next.size()) - 1; i >= 0; --i)
             {
-                std::string_view prefix = pattern.substr(0, pos);
-                prefix_key = EloqKey::Raw(prefix);
-
-                start_tx_key = TxKey(&prefix_key);
-                start_inclusive = true;
-
-                std::string prefix_next = std::string(prefix);
-                bool increased = false;
-                for (int i = static_cast<int>(prefix_next.size()) - 1; i >= 0;
-                     --i)
+                auto c = static_cast<unsigned char>(prefix_next[i]);
+                if (c != 0xFF)
                 {
-                    auto c = static_cast<unsigned char>(prefix_next[i]);
-                    if (c != 0xFF)
-                    {
-                        prefix_next[i] = static_cast<char>(c + 1);
-                        prefix_next.resize(i + 1);
-                        increased = true;
-                        break;
-                    }
+                    prefix_next[i] = static_cast<char>(c + 1);
+                    prefix_next.resize(i + 1);
+                    increased = true;
+                    break;
                 }
+            }
 
-                if (increased)
-                {
-                    prefix_key_next = EloqKey::Raw(prefix_next);
-                    end_tx_key = TxKey(&prefix_key_next);
-                }
-                else
-                {
-                    end_tx_key = TxKey(EloqKey::PositiveInfinity());
-                }
+            if (increased)
+            {
+                prefix_key_next = EloqKey::Raw(prefix_next);
+                end_tx_key = TxKey(&prefix_key_next);
             }
             else
             {
-                start_tx_key = TxKey(EloqKey::NegativeInfinity());
                 end_tx_key = TxKey(EloqKey::PositiveInfinity());
             }
         }
