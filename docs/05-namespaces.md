@@ -99,10 +99,12 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
   or a removed token.
 - Per-command metadata refresh makes an epoch change visible to existing
   connections without rebinding them manually.
-- The cached epoch is never older than the last flush that has replied. A login
-  caches the epoch before its read transaction releases the lock on it, so a
-  flush commits either before that read or after the entry exists. A cached
-  epoch only rises.
+- On the server that runs a flush, the cached epoch is up to date when the flush
+  replies. A login caches the epoch before its read transaction releases the
+  lock on it, so a flush commits either before that read or after the entry
+  exists. A cached epoch only rises.
+- Every server has a cache of its own. A flush, token refresh, or deletion on
+  one server does not update the caches of others.
 - The GC service must stop before Data Substrate because it may have outstanding
   engine requests.
 
