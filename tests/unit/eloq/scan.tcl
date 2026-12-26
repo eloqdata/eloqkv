@@ -17,6 +17,15 @@ start_server {tags {"scan network"}} {
         assert_equal 1000 [llength $keys]
     }
 
+    test "KEYS with a long pattern" {
+        r flushdb
+        r mset customer:profile:region:1 v customer:profile:region:2 v customer:x v
+        assert_equal {customer:profile:region:1 customer:profile:region:2} \
+            [lsort [r keys customer:profile:region:*]]
+        assert_equal {customer:profile:region:2} [r keys customer:profile:region:2]
+        assert_equal {} [r keys customer:profile:region:3]
+    }
+
     test "SCAN COUNT" {
         r flushdb
         populate 1000
