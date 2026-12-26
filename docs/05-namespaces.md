@@ -34,10 +34,14 @@ On success, the connection stores the namespace metadata object and its current
 prefix. The administrative password continues to authenticate the default
 namespace.
 
-Before each command, `DispatchCommand` resolves the token against the live
-metadata cache. A valid binding refreshes the prefix from the current epoch; a
-deleted or rotated binding is cleared. `NamespaceGuard` then installs that
-prefix in bthread-local context for the duration of dispatch.
+All connections of a namespace share its metadata object, which carries the
+current epoch and whether the token has been revoked. Before each command,
+`DispatchCommand` rebuilds the prefix if the epoch has moved. If the token was
+replaced or the namespace deleted, it ends the connection's login: queued
+commands are dropped, an open transaction is aborted, and the client gets
+`NOAUTH` until it logs in again. A connection never falls back to the default
+namespace, which belongs to the administrator. `NamespaceGuard` then installs
+the prefix in bthread-local context for the duration of dispatch.
 
 Normal `EloqKey` construction prepends the current prefix. This makes tenant
 scope part of the physical key at parse time, so queued `MULTI` commands,
@@ -60,10 +64,11 @@ cluster mode.
 - **Authenticate/use:** resolve the token through the manager's RCU cache,
   falling back to transactional metadata reads, then bind the connection.
 - **Refresh:** replace the bearer token while retaining namespace id and epoch;
-  invalidate the cached old binding.
+  mark the cached old binding as revoked, which ends the login of the
+  connections that use it.
 - **Delete:** atomically remove the live metadata and write a GC marker for the
   current physical prefix. Data becomes unreachable at commit without waiting
-  for physical deletion.
+  for physical deletion, and open connections lose their login.
 - **Flush:** atomically increment the epoch and write a GC marker for the prior
   prefix. Both `FLUSHDB` and `FLUSHALL` take this path inside a non-default
   namespace, making the logical flush independent of namespace size.

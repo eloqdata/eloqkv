@@ -207,6 +207,51 @@ uint64_t RedisConnectionContext::UpdateBucketScanCursor()
     return scan_cursor_id;
 }
 
+void RedisConnectionContext::EnterNamespace(
+    std::shared_ptr<NamespaceMetadata> meta)
+{
+    if (meta != ns_meta)
+    {
+        scan_cursor_list.clear();
+        scan_cursors.clear();
+        bucket_scan_cursors.clear();
+    }
+
+    ns_meta = std::move(meta);
+    ns_id.clear();
+    ns_epoch_ = 0;
+    if (ns_meta == nullptr)
+    {
+        ns = kDefaultNamespace;
+        return;
+    }
+    ns = ns_meta->ns_name;
+    RefreshNamespacePrefix();
+}
+
+void RedisConnectionContext::LogOut()
+{
+    multi_transaction_handler.reset();
+    in_multi_transaction = false;
+    if (txm != nullptr)
+    {
+        AbortTx(txm);
+        txm = nullptr;
+    }
+    authenticated = false;
+    EnterNamespace(nullptr);
+}
+
+void RedisConnectionContext::RefreshNamespacePrefix()
+{
+    uint64_t epoch = ns_meta->epoch.load(std::memory_order_acquire);
+    if (ns_id.empty() || epoch != ns_epoch_)
+    {
+        ns_id = NamespacePrefix::MakePrefix(ns_meta->encoded_id, epoch);
+        ns_epoch_ = epoch;
+    }
+}
+
 BucketScanCursor *RedisConnectionContext::FindBucketScanCursor(
     uint64_t cursor_id)
 {

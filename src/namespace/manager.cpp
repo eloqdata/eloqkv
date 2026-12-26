@@ -221,18 +221,19 @@ std::map<std::string, std::string, std::less<>> NamespaceManager::List() const
 std::shared_ptr<NamespaceMetadata> NamespaceManager::GetMetadataByToken(
     const NamespaceToken &token) const
 {
-    auto current_state = rcu_state_.Read();
-    if (current_state)
+    while (true)
     {
-        auto it = current_state->token_metadata.find(token);
-        if (it != current_state->token_metadata.end())
+        auto current_state = rcu_state_.Read();
+        auto cached = current_state->token_metadata.find(token);
+        if (cached != current_state->token_metadata.end())
         {
-            return it->second;
+            return cached->second;
         }
-    }
+        if (!storage_)
+        {
+            return nullptr;
+        }
 
-    if (storage_)
-    {
         std::string ns_id;
         uint64_t epoch = 1;
         std::string ns_name = storage_->ByToken(token, ns_id, epoch);
@@ -241,9 +242,14 @@ std::shared_ptr<NamespaceMetadata> NamespaceManager::GetMetadataByToken(
             return nullptr;
         }
 
-        return rcu_state_.Update(
+        auto resolved = rcu_state_.Update(
             [&](CacheState &new_state) -> std::shared_ptr<NamespaceMetadata>
             {
+                if (new_state.removals_ != current_state->removals_)
+                {
+                    // The token may have been revoked since it was read.
+                    return nullptr;
+                }
                 auto it = new_state.token_metadata.find(token);
                 if (it != new_state.token_metadata.end())
                 {
@@ -260,9 +266,11 @@ std::shared_ptr<NamespaceMetadata> NamespaceManager::GetMetadataByToken(
                 new_state.ns_metadata[ns_name] = meta;
                 return meta;
             });
+        if (resolved != nullptr)
+        {
+            return resolved;
+        }
     }
-
-    return nullptr;
 }
 
 void NamespaceManager::RemoveMetadata(std::string_view ns_name)
@@ -270,9 +278,11 @@ void NamespaceManager::RemoveMetadata(std::string_view ns_name)
     rcu_state_.Update(
         [&](CacheState &new_state)
         {
+            ++new_state.removals_;
             auto it = new_state.ns_metadata.find(std::string(ns_name));
             if (it != new_state.ns_metadata.end())
             {
+                it->second->revoked_.store(true, std::memory_order_release);
                 new_state.token_metadata.erase(it->second->token);
                 new_state.ns_metadata.erase(it);
             }

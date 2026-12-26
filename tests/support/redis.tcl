@@ -73,6 +73,15 @@ proc redis {{server 127.0.0.1} {port 6379} {defer 0} {tls 0} {tlsoptions {}} {re
     set ::redis::testing_resp3($id) 0
     set ::redis::tls($id) $tls
     ::redis::redis_reset_state $id
+    if {[info exists ::password] && $::password ne {}} {
+        puts -nonewline $fd "*2\r\n\$4\r\nAUTH\r\n\$[string length $::password]\r\n$::password\r\n"
+        flush $fd
+        set reply [string trim [gets $fd]]
+        if {$reply ne {+OK}} {
+            close $fd
+            error "AUTH failed: $reply"
+        }
+    }
     interp alias {} ::redis::redisHandle$id {} ::redis::__dispatch__ $id
 }
 

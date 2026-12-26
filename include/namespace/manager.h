@@ -20,6 +20,12 @@ struct NamespaceMetadata
     std::string encoded_id;
     NamespaceToken token;
     std::atomic<uint64_t> epoch{1};
+    /**
+     * Set once the token is replaced or the namespace is deleted, and never
+     * cleared. A connection that entered the namespace with this object must
+     * log in again.
+     */
+    std::atomic<bool> revoked_{false};
 };
 
 class INamespaceStorage
@@ -74,6 +80,11 @@ struct CacheState
     std::unordered_map<std::string, std::shared_ptr<NamespaceMetadata>>
         ns_metadata;
     std::map<NamespaceToken, std::shared_ptr<NamespaceMetadata>> token_metadata;
+    /**
+     * Counts RemoveMetadata() calls. A lookup that read the storage before a
+     * removal must not cache what it found.
+     */
+    uint64_t removals_{0};
 };
 
 class NamespaceManager
@@ -97,8 +108,22 @@ public:
                            std::string &ns_id) const;
     std::map<std::string, std::string, std::less<>> List() const;
 
+    /**
+     * Resolves a token to its namespace, from the cache or else the storage.
+     *
+     * @param token The token a client logs in with.
+     * @return The namespace's shared metadata, or nullptr if the token is not
+     * valid.
+     */
     std::shared_ptr<NamespaceMetadata> GetMetadataByToken(
         const NamespaceToken &token) const;
+
+    /**
+     * Drops the cached metadata of a namespace and marks it as revoked, which
+     * ends the login of every connection that uses it.
+     *
+     * @param ns_name The name of the namespace.
+     */
     void RemoveMetadata(std::string_view ns_name);
 
     void StartGCDaemon()

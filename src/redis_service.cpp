@@ -6041,26 +6041,19 @@ brpc::RedisCommandHandlerResult RedisServiceImpl::DispatchCommand(
     RedisConnectionContext *ctx =
         static_cast<RedisConnectionContext *>(conn_ctx);
 
-    if (ctx->ns_meta)
+    if (ctx->ns_meta != nullptr)
     {
-        auto live_meta =
-            namespace_manager_.GetMetadataByToken(ctx->ns_meta->token);
-        if (live_meta && live_meta == ctx->ns_meta)
+        if (ctx->ns_meta->revoked_.load(std::memory_order_acquire))
         {
-            uint64_t epoch = live_meta->epoch.load(std::memory_order_relaxed);
-            ctx->ns_id =
-                NamespacePrefix::MakePrefix(live_meta->encoded_id, epoch);
+            // The token was replaced or the namespace deleted. The client must
+            // not go on in the default namespace, which is the
+            // administrator's.
+            ctx->LogOut();
         }
         else
         {
-            ctx->ns = "default";
-            ctx->ns_id = "";
-            ctx->ns_meta = nullptr;
+            ctx->RefreshNamespacePrefix();
         }
-    }
-    else if (ctx->ns == "default")
-    {
-        ctx->ns_id = "";
     }
     NamespaceGuard ns_guard(ctx->ns_id);
 
