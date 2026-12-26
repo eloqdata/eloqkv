@@ -1,5 +1,7 @@
 #include "namespace/manager.h"
 
+#include <memory>
+
 #include "b255.h"
 #include "token.h"
 
