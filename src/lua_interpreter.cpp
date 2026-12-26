@@ -391,6 +391,10 @@ void LuaInterpreter::SetGlobalArray(const char *name,
 void LuaInterpreter::SetConnectionContext(const RedisConnectionContext &ctx)
 {
     lua_conn_ctx_.db_id = ctx.db_id;
+    lua_conn_ctx_.ns = ctx.ns;
+    lua_conn_ctx_.ns_id = ctx.ns_id;
+    lua_conn_ctx_.ns_meta = ctx.ns_meta;
+    lua_conn_ctx_.ns_epoch_ = ctx.ns_epoch_;
 }
 
 bool LuaInterpreter::CallFunction(std::string_view sha, std::string *error)

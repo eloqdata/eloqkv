@@ -2724,13 +2724,14 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
 
 bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                                       txservice::TransactionExecution *txm,
-                                      const EloqKey &key,
+                                      std::string_view key,
                                       RedisCommand *cmd,
                                       OutputHandler *output,
                                       bool auto_commit,
                                       bool always_redirect)
 {
-    if (key.Length() > MAX_KEY_SIZE)
+    const EloqKey eloq_key(ctx->ns_id, key);
+    if (eloq_key.Length() > MAX_KEY_SIZE)
     {
         if (output != nullptr)
         {
@@ -2758,8 +2759,8 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
             resume_group->resume_bound_task(resume_tid);
         };
 
-        ObjectCommandTxRequest tx_req(RedisTableName(ctx->db_id),
-                                      &key,
+        ObjectCommandTxRequest tx_req(RedisTableName(ctx),
+                                      &eloq_key,
                                       cmd,
                                       auto_commit,
                                       always_redirect,
@@ -2771,8 +2772,8 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
     }
     else
     {
-        ObjectCommandTxRequest tx_req(RedisTableName(ctx->db_id),
-                                      &key,
+        ObjectCommandTxRequest tx_req(RedisTableName(ctx),
+                                      &eloq_key,
                                       cmd,
                                       auto_commit,
                                       always_redirect,
@@ -2789,7 +2790,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                                       bool always_redirect)
 {
     MultiObjectCommandTxRequest tx_req(
-        RedisTableName(ctx->db_id), cmd, auto_commit, always_redirect, txm);
+        RedisTableName(ctx), cmd, auto_commit, always_redirect, txm);
 
     return ExecuteMultiObjTxRequest(txm, &tx_req, output, output);
 }
@@ -2888,7 +2889,7 @@ bool RedisServiceImpl::ExecuteFlushDBCommand(
         return true;
     }
 
-    const TableName *redis_table_name = RedisTableName(ctx->db_id);
+    const TableName *redis_table_name = RedisTableName(ctx);
 
     // load table if not exists since drop table
     // does not handle nonexistent table.
@@ -3594,7 +3595,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::LMOVE:
     {
-        auto [success, cmd] = ParseLMoveCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseLMoveCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -3604,7 +3606,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::RPOPLPUSH:
     {
-        auto [success, cmd] = ParseRPopLPushCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseRPopLPushCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             ExecuteCommand(ctx, txm, &cmd, output, false);
@@ -3793,8 +3796,13 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
         if (success)
         {
             cmd.SetVolatile();
-            ExecuteCommand(
-                ctx, txm, RedisTableName(ctx->db_id), key, &cmd, output, false);
+            ExecuteCommand(ctx,
+                           txm,
+                           RedisTableName(ctx),
+                           EloqKey(ctx->ns_id, key),
+                           &cmd,
+                           output,
+                           false);
         }
         break;
     }
@@ -3861,7 +3869,7 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     case RedisCommandType::DEL:
     case RedisCommandType::UNLINK:
     {
-        auto [success, cmd] = ParseDelCommand(cmd_arg_list, output);
+        auto [success, cmd] = ParseDelCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -3871,7 +3879,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::EXISTS:
     {
-        auto [success, cmd] = ParseExistsCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseExistsCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -3989,7 +3998,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::MSET:
     {
-        auto [success, cmd] = ParseMSetCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseMSetCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -3999,7 +4009,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::MGET:
     {
-        auto [success, cmd] = ParseMGetCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseMGetCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4049,7 +4060,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SDIFF:
     {
-        auto [success, cmd] = ParseSDiffCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSDiffCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4059,7 +4071,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SDIFFSTORE:
     {
-        auto [success, cmd] = ParseSDiffStoreCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSDiffStoreCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4069,7 +4082,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SINTER:
     {
-        auto [success, cmd] = ParseSInterCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSInterCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4079,7 +4093,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SINTERSTORE:
     {
-        auto [success, cmd] = ParseSInterStoreCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSInterStoreCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4089,7 +4104,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SINTERCARD:
     {
-        auto [success, cmd] = ParseSInterCardCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSInterCardCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4119,7 +4135,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SMOVE:
     {
-        auto [success, cmd] = ParseSMoveCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSMoveCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4129,7 +4146,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SUNION:
     {
-        auto [success, cmd] = ParseSUnionCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSUnionCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4139,7 +4157,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::SUNIONSTORE:
     {
-        auto [success, cmd] = ParseSUnionStoreCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseSUnionStoreCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4229,7 +4248,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZUNION:
     {
-        auto [success, cmd] = ParseZUnionCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZUnionCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4239,7 +4259,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZUNIONSTORE:
     {
-        auto [success, cmd] = ParseZUnionStoreCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZUnionStoreCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4249,7 +4270,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZINTER:
     {
-        auto [success, cmd] = ParseZInterCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZInterCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             ExecuteCommand(ctx, txm, &cmd, output, false);
@@ -4258,7 +4280,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZINTERCARD:
     {
-        auto [success, cmd] = ParseZInterCardCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZInterCardCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             ExecuteCommand(ctx, txm, &cmd, output, false);
@@ -4267,7 +4290,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZINTERSTORE:
     {
-        auto [success, cmd] = ParseZInterStoreCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZInterStoreCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             ExecuteCommand(ctx, txm, &cmd, output, false);
@@ -4296,7 +4320,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZMPOP:
     {
-        auto [success, cmd] = ParseZMPopCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZMPopCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4316,7 +4341,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZRANGESTORE:
     {
-        auto [success, cmd] = ParseZRangeStoreCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZRangeStoreCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4326,7 +4352,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZDIFF:
     {
-        auto [success, cmd] = ParseZDiffCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZDiffCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4336,7 +4363,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::ZDIFFSTORE:
     {
-        auto [success, cmd] = ParseZDiffStoreCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseZDiffStoreCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             cmd.SetVolatile();
@@ -4386,7 +4414,8 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
     }
     case RedisCommandType::BITOP:
     {
-        auto [success, cmd] = ParseBitOpCommand(cmd_arg_list, output);
+        auto [success, cmd] =
+            ParseBitOpCommand(ctx->ns_id, cmd_arg_list, output);
         if (success)
         {
             ExecuteCommand(ctx, txm, &cmd, output, false);
@@ -4398,8 +4427,7 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
         auto [success, cmd] = ParseScanCommand(ctx, cmd_arg_list, output);
         if (success)
         {
-            ExecuteCommand(
-                ctx, txm, RedisTableName(ctx->db_id), &cmd, output, false);
+            ExecuteCommand(ctx, txm, RedisTableName(ctx), &cmd, output, false);
         }
         break;
     }
@@ -4408,8 +4436,7 @@ void RedisServiceImpl::GenericCommand(RedisConnectionContext *ctx,
         auto [success, cmd] = ParseKeysCommand(cmd_arg_list, output);
         if (success)
         {
-            ExecuteCommand(
-                ctx, txm, RedisTableName(ctx->db_id), &cmd, output, false);
+            ExecuteCommand(ctx, txm, RedisTableName(ctx), &cmd, output, false);
         }
         break;
     }
@@ -4819,12 +4846,17 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                                       EloqKV::OutputHandler *output,
                                       bool auto_commit)
 {
-    const TableName *table_name = RedisTableName(ctx->db_id);
+    const TableName *table_name = RedisTableName(ctx);
 
     RedisObjectType obj_type = RedisObjectType::Unknown;
     std::vector<std::string> load_vector;
-    bool success = SortCommand::Load(
-        this, txm, output, table_name, cmd->sort_key_, obj_type, load_vector);
+    bool success = SortCommand::Load(this,
+                                     txm,
+                                     output,
+                                     table_name,
+                                     EloqKey(ctx->ns_id, cmd->sort_key_),
+                                     obj_type,
+                                     load_vector);
     if (!success)
     {
         if (auto_commit)
@@ -4892,6 +4924,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                                         txm,
                                         output,
                                         table_name,
+                                        ctx->ns_id,
                                         cmd->by_pattern_.value(),
                                         access_keys,
                                         by_values);
@@ -4987,6 +5020,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                                                 txm,
                                                 output,
                                                 table_name,
+                                                ctx->ns_id,
                                                 get_pattern,
                                                 access_keys,
                                                 get_values);
@@ -5021,12 +5055,13 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
             v.emplace_back(elem.has_value() ? std::string_view(elem.value())
                                             : "");
         }
-        success = SortCommand::Store(this,
-                                     txm,
-                                     output,
-                                     table_name,
-                                     cmd->store_destination_.value(),
-                                     std::move(v));
+        success = SortCommand::Store(
+            this,
+            txm,
+            output,
+            table_name,
+            EloqKey(ctx->ns_id, cmd->store_destination_.value()),
+            std::move(v));
         if (!success)
         {
             if (auto_commit)
@@ -5111,8 +5146,6 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
     std::string ns = ctx ? ctx->ns_id : "";
     bool has_ns = !ns.empty();
 
-    NamespaceGuard ns_guard("");
-
     if (has_ns)
     {
         std::string_view prefix = "";
@@ -5128,7 +5161,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
         }
 
         std::string start_key_str = ComposeNamespaceKey(ns, prefix);
-        prefix_key = EloqKey(start_key_str.data(), start_key_str.size());
+        prefix_key = EloqKey::Raw(start_key_str);
         start_tx_key = TxKey(&prefix_key);
         start_inclusive = true;
 
@@ -5151,22 +5184,20 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
             if (increased)
             {
                 std::string end_key_str = ComposeNamespaceKey(ns, prefix_next);
-                prefix_key_next =
-                    EloqKey(end_key_str.data(), end_key_str.size());
+                prefix_key_next = EloqKey::Raw(end_key_str);
                 end_tx_key = TxKey(&prefix_key_next);
             }
             else
             {
                 std::string end_key_str = ComposeNamespaceKeyNext(ns);
-                prefix_key_next =
-                    EloqKey(end_key_str.data(), end_key_str.size());
+                prefix_key_next = EloqKey::Raw(end_key_str);
                 end_tx_key = TxKey(&prefix_key_next);
             }
         }
         else
         {
             std::string end_key_str = ComposeNamespaceKeyNext(ns);
-            prefix_key_next = EloqKey(end_key_str.data(), end_key_str.size());
+            prefix_key_next = EloqKey::Raw(end_key_str);
             end_tx_key = TxKey(&prefix_key_next);
         }
     }
@@ -5178,7 +5209,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
             if (pos != std::string_view::npos && pos != 0)
             {
                 std::string_view prefix = pattern.substr(0, pos);
-                prefix_key = EloqKey(prefix);
+                prefix_key = EloqKey::Raw(prefix);
 
                 start_tx_key = TxKey(&prefix_key);
                 start_inclusive = true;
@@ -5200,8 +5231,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
 
                 if (increased)
                 {
-                    prefix_key_next =
-                        EloqKey(prefix_next.data(), prefix_next.size());
+                    prefix_key_next = EloqKey::Raw(prefix_next);
                     end_tx_key = TxKey(&prefix_key_next);
                 }
                 else
@@ -5969,13 +5999,16 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
 }
 #endif
 
-const TableName *RedisServiceImpl::RedisTableName(int db_id) const
+const TableName *RedisServiceImpl::RedisTableName(
+    const RedisConnectionContext *ctx) const
 {
-    if (current_namespace == "default" || current_namespace.empty())
-    {
-        return &redis_table_names_[db_id];
-    }
-    return ns_data_table_name_.get();
+    return ctx->ns_id.empty() ? DatabaseTableName(ctx->db_id)
+                              : ns_data_table_name_.get();
+}
+
+const TableName *RedisServiceImpl::DatabaseTableName(int db_id) const
+{
+    return &redis_table_names_[db_id];
 }
 
 size_t RedisServiceImpl::GetRedisTableCount() const
@@ -6055,7 +6088,6 @@ brpc::RedisCommandHandlerResult RedisServiceImpl::DispatchCommand(
             ctx->RefreshNamespacePrefix();
         }
     }
-    NamespaceGuard ns_guard(ctx->ns_id);
 
     if (AuthRequired(ctx, args))
     {

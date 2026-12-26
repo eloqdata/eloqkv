@@ -56,6 +56,24 @@ EloqString::EloqString(std::string_view str_view)
     InitView(str_view.data(), str_view.size());
 }
 
+EloqString::EloqString(std::string_view head, std::string_view tail)
+{
+    size_t length = head.size() + tail.size();
+    char *dest = nullptr;
+    if (length <= 23)
+    {
+        InitStack(length);
+        dest = stack_str_.stack_array_.data();
+    }
+    else
+    {
+        InitHeap(length);
+        dest = heap_str_.heap_array_.get();
+    }
+    dest = std::copy(head.begin(), head.end(), dest);
+    std::copy(tail.begin(), tail.end(), dest);
+}
+
 EloqString::EloqString(EloqString &&rhs)
 {
     std::string_view rhs_view = rhs.StringView();

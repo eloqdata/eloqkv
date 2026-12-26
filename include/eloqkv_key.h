@@ -27,7 +27,6 @@
 #include <vector>
 
 #include "eloq_string.h"
-#include "namespace/context.h"
 #include "redis_string_match.h"
 #include "tx_key.h"
 
@@ -45,30 +44,30 @@ private:
 public:
     EloqKey() = default;
 
-    // Delegated constructor
-    EloqKey(const char *key_buf, size_t key_len)
-        : EloqKey(std::string_view(key_buf, key_len))
+    /**
+     * Builds the engine's key for a key that a client named.
+     *
+     * Without a prefix the key is a view of @p user_key, so the bytes behind
+     * it must stay valid as long as the key is used. The copy constructor
+     * always makes a key that owns its bytes.
+     *
+     * @param ns_prefix The prefix of the client's namespace, empty in the
+     * default namespace.
+     * @param user_key The key as the client named it.
+     */
+    EloqKey(std::string_view ns_prefix, std::string_view user_key)
+        : key_(ns_prefix.empty() ? EloqString(user_key)
+                                 : EloqString(ns_prefix, user_key))
     {
     }
 
-    // Base constructor: performs deep copy on apply_namespace = false
-    EloqKey(std::string_view str_view)
-        : key_(CreateEloqStringFromNamespace(str_view))
-    {
-    }
-
-    // Static factory methods
-    static EloqKey FromNamespace(std::string_view str_view)
-    {
-        return EloqKey(CreateEloqStringFromNamespace(str_view));
-    }
-
-    static EloqKey FromNamespace(const char *key_buf, size_t key_len)
-    {
-        return EloqKey(
-            CreateEloqStringFromNamespace(std::string_view(key_buf, key_len)));
-    }
-
+    /**
+     * Makes a key of bytes that already are the engine's key, for example a
+     * key read from the store. The result owns its bytes.
+     *
+     * @param str_view The engine's key.
+     * @return The key.
+     */
     static EloqKey Raw(std::string_view str_view)
     {
         return EloqKey(EloqString(str_view.data(), str_view.size()));
@@ -86,11 +85,6 @@ public:
 
     EloqKey(EloqKey &&rhs) : key_(std::move(rhs.key_))
     {
-    }
-
-    static txservice::TxKey Create(const char *data, size_t size)
-    {
-        return txservice::TxKey(std::make_unique<EloqKey>(data, size));
     }
 
     static txservice::TxKey CreateDefault()

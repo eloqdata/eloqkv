@@ -663,7 +663,8 @@ txservice::TxKey RedisCatalogFactory::CreateTxKey() const
 txservice::TxKey RedisCatalogFactory::CreateTxKey(const char *data,
                                                   size_t size) const
 {
-    return txservice::TxKey(std::make_unique<EloqKey>(data, size));
+    return txservice::TxKey(
+        std::make_unique<EloqKey>(EloqKey::Raw(data, size)));
 }
 
 const txservice::TxKey *RedisCatalogFactory::PackedNegativeInfinity() const

@@ -22,10 +22,9 @@ RESP request on a brpc bthread
 
 brpc owns the socket parsing context and invokes the service inline while it
 consumes a connection's commands. `DispatchCommand` refreshes the connection's
-namespace binding, installs the namespace guard, enforces authentication and
-shutdown state, then routes either to the active `MULTI` handler or to the
-registered command handler. Parsers validate arguments before any engine work
-is submitted.
+namespace binding, enforces authentication and shutdown state, then routes
+either to the active `MULTI` handler or to the registered command handler.
+Parsers validate arguments before any engine work is submitted.
 
 Transactional handlers construct an `EloqKey` and a `RedisCommand`, acquire or
 reuse a `TransactionExecution`, and wrap the command in an engine request.
@@ -53,8 +52,8 @@ This prevents a connection lifetime from leaking an engine transaction or a
 subscriber pointer.
 
 The selected Redis database maps to a prebuilt `data_table_<n>` table. A
-non-default namespace instead routes to the shared namespace data table; the
-namespace prefix is already embedded in parsed keys. See
+non-default namespace instead routes to the shared namespace data table, and the
+connection's namespace prefix is part of every key given to the engine. See
 [05-namespaces.md](05-namespaces.md).
 
 ## Transaction shapes
@@ -112,8 +111,12 @@ command result model.
 
 ## Cross-module invariants
 
-- A command is parsed under the namespace guard, so its physical keys retain
-  their tenant scope throughout queueing, forwarding, and retries.
+- The namespace prefix of the connection becomes part of a key when the
+  `EloqKey` is built, so physical keys retain their tenant scope throughout
+  queueing, forwarding, and retries.
+- A key without a prefix is a view of the client's argument. It must not outlive
+  the arguments: `MULTI` keeps them until `EXEC`, and the engine copies a key
+  that it stores.
 - A transaction-spanning command must reuse one txm and must not auto-commit an
   intermediate request.
 - A txm is invalid after commit or abort returns.
@@ -125,7 +128,7 @@ command result model.
 
 | Claim | Repository source |
 |---|---|
-| RESP dispatch, authentication, namespace guard, handler lookup, and error mapping | `src/redis_service.cpp`, `include/redis_service.h` |
+| RESP dispatch, authentication, namespace binding, handler lookup, and error mapping | `src/redis_service.cpp`, `include/redis_service.h` |
 | Command parsing and handler-to-request translation | `src/redis_handler.cpp`, `include/redis_handler.h`, `src/redis_command.cpp`, `include/redis_command.h` |
 | Per-connection state and disconnect cleanup | `include/redis_connection_context.h`, `src/redis_connection_context.cpp` |
 | `MULTI`, `WATCH`, and interactive transaction lifecycles | `src/redis_handler.cpp`, `src/redis_service.cpp`, `tests/unit/eloq/multi.tcl`, `tests/unit/eloq/multi2.tcl` |

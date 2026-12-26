@@ -59,6 +59,13 @@ public:
     explicit EloqString(const char *ptr);
     explicit EloqString(const char *ptr, uint32_t length);
     explicit EloqString(std::string_view str_view);
+    /**
+     * Makes a string that owns the bytes of @p head followed by @p tail.
+     *
+     * @param head The first part.
+     * @param tail The second part.
+     */
+    EloqString(std::string_view head, std::string_view tail);
     explicit EloqString(std::string str) = delete;
     EloqString(EloqString &&rhs);
     EloqString(const EloqString &rhs);

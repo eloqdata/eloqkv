@@ -211,7 +211,23 @@ public:
     std::unique_ptr<brpc::ConnectionContext> NewConnectionContext(
         brpc::Socket *socket) const override;
 
-    const TableName *RedisTableName(int db_id) const;
+    /**
+     * The table that holds a connection's keys. The keys of a namespace carry
+     * its prefix there, so build them with EloqKey(ctx->ns_id, key).
+     *
+     * @param ctx The connection.
+     * @return The namespace table, or the table of the selected database in
+     * the default namespace.
+     */
+    const TableName *RedisTableName(const RedisConnectionContext *ctx) const;
+
+    /**
+     * The table of a database of the default namespace.
+     *
+     * @param db_id The number of the database.
+     * @return The table.
+     */
+    const TableName *DatabaseTableName(int db_id) const;
     size_t GetRedisTableCount() const;
 
     bool AuthRequired(const RedisConnectionContext *ctx,
@@ -318,12 +334,22 @@ public:
                         DirectCommand *cmd,
                         OutputHandler *output);
     /**
+     * Runs a command on one key in the connection's namespace.
+     *
+     * @param ctx The connection.
+     * @param txm The transaction.
+     * @param key The key as the client named it. It must stay valid until the
+     * call returns.
+     * @param cmd The command, which also receives the result.
+     * @param output Receives the reply, may be nullptr.
+     * @param auto_commit Whether the command is a transaction of its own.
+     * @param always_redirect Whether to go to another node for the key.
      * @return There was no error during the process of the command. (That does
      * not represent whether the results of the command are successful.)
      */
     bool ExecuteCommand(RedisConnectionContext *ctx,
                         txservice::TransactionExecution *txm,
-                        const EloqKey &key,
+                        std::string_view key,
                         RedisCommand *cmd,
                         OutputHandler *output,
                         bool auto_commit,

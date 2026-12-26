@@ -13,10 +13,11 @@ connection; no DDL is issued for Redis databases. Namespace metadata and
 non-default namespace data use separate prebuilt tables described in
 [05-namespaces.md](05-namespaces.md).
 
-`EloqKey` owns the physical key bytes used by the object table. Normal key
-construction applies the active namespace prefix, while `EloqKey::Raw` is the
-explicit path for bytes that are already physical. Hashing follows Redis CRC16
-hash-tag semantics, so keys sharing a `{tag}` are assigned together. The
+`EloqKey` holds the physical key bytes used by the object table: a namespace
+prefix and the user's key, or with `EloqKey::Raw` bytes that are already
+physical. A key made for a command without a prefix is a view of the client's
+argument; the key maps store copies that own their bytes. Hashing follows Redis
+CRC16 hash-tag semantics, so keys sharing a `{tag}` are assigned together. The
 engine/message encoding of a key is distinct from the raw key bytes used by the
 KV-store boundary; both formats are compatibility-sensitive.
 
@@ -118,8 +119,8 @@ secondary and ordered-range scanners are not provided.
 - `ExecuteOn` decides and records a result; `CommitOn` performs the mutation.
 - A command image must contain every owner-side choice needed for deterministic
   commit-only replay.
-- Normal `EloqKey` construction applies the active namespace. Code handling an
-  already-composed key must use the raw factory explicitly.
+- An `EloqKey` is built from a namespace prefix and a user's key. Code handling
+  an already-composed key must use the raw factory explicitly.
 - Multi-stage operations retain one transaction until their final stage.
 - TTL-only recovery remains independent of the previous KV-store image.
 

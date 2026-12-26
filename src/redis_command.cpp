@@ -1829,7 +1829,7 @@ void KeyspaceCommand::Execute(RedisServiceImpl *redis_impl,
     size_t total_redis_table_cnt = redis_impl->GetRedisTableCount();
     for (size_t db_id = 0; db_id < total_redis_table_cnt; ++db_id)
     {
-        const TableName *tbn = redis_impl->RedisTableName(db_id);
+        const TableName *tbn = redis_impl->DatabaseTableName(db_id);
         table_names.emplace_back(
             tbn->StringView(), tbn->Type(), TableEngine::EloqKv);
     }
@@ -2227,7 +2227,7 @@ void DBSizeCommand::Execute(RedisServiceImpl *redis_impl,
     {
         std::string ns_prefix = ctx->ns_id;
         std::string ns_prefix_next = ComposeNamespaceKeyNext(ns_prefix);
-        const TableName &table_name = *redis_impl->RedisTableName(ctx->db_id);
+        const TableName &table_name = *redis_impl->RedisTableName(ctx);
 
         TransactionExecution *txm = redis_impl->NewTxm(
             IsolationLevel::RepeatableRead, CcProtocol::Locking);
@@ -2366,7 +2366,7 @@ void DBSizeCommand::Execute(RedisServiceImpl *redis_impl,
     }
 
     std::vector<TableName> table_names;
-    const TableName *tbn = redis_impl->RedisTableName(ctx->db_id);
+    const TableName *tbn = redis_impl->RedisTableName(ctx);
     table_names.emplace_back(
         tbn->StringView(), tbn->Type(), TableEngine::EloqKv);
     auto result = FetchDBSize(std::move(table_names));
@@ -4176,8 +4176,9 @@ void RPopCommand::OutputResult(OutputHandler *reply) const
 
 LMPopCommand::LMPopCommand(std::vector<EloqKey> &&keys,
                            bool from_left,
-                           int64_t count)
-    : keys_(keys)
+                           int64_t count,
+                           size_t ns_prefix_size)
+    : keys_(std::move(keys)), ns_prefix_size_(ns_prefix_size)
 {
     assert(count > 0);
     if (from_left)
@@ -4215,7 +4216,8 @@ void LMPopCommand::OutputResult(OutputHandler *reply) const
         {
             assert(curr_step_ >= 0 && curr_step_ < keys_.size());
             reply->OnArrayStart(2);
-            reply->OnString(keys_[curr_step_].StringView());
+            reply->OnString(
+                keys_[curr_step_].StringView().substr(ns_prefix_size_));
             reply->OnArrayStart(
                 std::get<std::vector<std::string>>(list_result.result_).size());
             for (const auto &str :
@@ -5429,11 +5431,13 @@ bool BLMoveCommand::HandleMiddleResult()
 BLMPopCommand::BLMPopCommand(std::vector<EloqKey> &&v_key,
                              std::vector<BlockLPopCommand> &&v_cmd,
                              uint64_t ts_expired,
-                             bool is_mpop)
+                             bool is_mpop,
+                             size_t ns_prefix_size)
     : vct_key_(std::move(v_key)),
       vct_cmd_(std::move(v_cmd)),
       ts_expired_(ts_expired),
-      is_mpop_(is_mpop)
+      is_mpop_(is_mpop),
+      ns_prefix_size_(ns_prefix_size)
 {
     discard_cmd_ = std::make_unique<BlockDiscardCommand>();
     assert(vct_key_.size() == vct_cmd_.size());
@@ -5484,7 +5488,8 @@ void BLMPopCommand::OutputResult(OutputHandler *reply) const
         else
         {
             reply->OnArrayStart(2);
-            reply->OnString(vct_key_[pos_cmd_].ToString());
+            reply->OnString(
+                vct_key_[pos_cmd_].StringView().substr(ns_prefix_size_));
 
             const auto &vstr =
                 std::get<std::vector<std::string>>(cmd.result_.result_);
@@ -8523,8 +8528,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {
             success,
-            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx->db_id),
-                                   std::make_unique<EloqKey>(std::move(key)),
+            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx),
+                                   std::make_unique<EloqKey>(ctx->ns_id, key),
                                    std::make_unique<GetCommand>(std::move(cmd)),
                                    false,
                                    true,
@@ -8539,8 +8544,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<GetDelCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8555,8 +8560,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<StrLenCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8571,8 +8576,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<GetBitCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8587,8 +8592,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<BitCountCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8607,8 +8612,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {
             success,
-            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx->db_id),
-                                   std::make_unique<EloqKey>(std::move(key)),
+            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx),
+                                   std::make_unique<EloqKey>(ctx->ns_id, key),
                                    std::make_unique<SetCommand>(std::move(cmd)),
                                    false,
                                    true,
@@ -8623,8 +8628,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SetBitCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8639,8 +8644,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SetRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8655,8 +8660,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<AppendCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8671,8 +8676,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<BitFieldCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8687,8 +8692,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<BitFieldCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8703,8 +8708,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<BitPosCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8719,8 +8724,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8735,8 +8740,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<RPushCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8751,8 +8756,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8767,8 +8772,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<RPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8776,14 +8781,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::LMPOP:
     {
-        auto [success, cmd] = ParseLMPopCommand(args, output);
+        auto [success, cmd] = ParseLMPopCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<LMPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8792,14 +8797,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::LMOVE:
     {
-        auto [success, cmd] = ParseLMoveCommand(args, output);
+        auto [success, cmd] = ParseLMoveCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<LMoveCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8808,14 +8813,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::RPOPLPUSH:
     {
-        auto [success, cmd] = ParseRPopLPushCommand(args, output);
+        auto [success, cmd] = ParseRPopLPushCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<RPopLPushCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8831,8 +8836,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HSetCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8847,8 +8852,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HSetNxCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8863,8 +8868,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HGetCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8879,8 +8884,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HLenCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8895,8 +8900,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HStrLenCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8911,8 +8916,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HDelCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8927,8 +8932,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HIncrByCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8943,8 +8948,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HIncrByFloatCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8959,8 +8964,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HMGetCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8975,8 +8980,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HKeysCommand>(std::move(cmd)),
                     false,
                     true,
@@ -8991,8 +8996,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HValsCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9007,8 +9012,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HGetAllCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9023,8 +9028,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HExistsCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9039,8 +9044,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HRandFieldCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9055,8 +9060,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<HScanCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9071,8 +9076,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<IntOpCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9087,8 +9092,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<IntOpCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9103,8 +9108,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<IntOpCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9119,8 +9124,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<IntOpCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9135,8 +9140,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<TypeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9145,14 +9150,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     case RedisCommandType::DEL:
     case RedisCommandType::UNLINK:
     {
-        auto [success, cmd] = ParseDelCommand(args, output);
+        auto [success, cmd] = ParseDelCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<MDelCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9160,14 +9165,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::EXISTS:
     {
-        auto [success, cmd] = ParseExistsCommand(args, output);
+        auto [success, cmd] = ParseExistsCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<MExistsCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9175,14 +9180,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::MGET:
     {
-        auto [success, cmd] = ParseMGetCommand(args, output);
+        auto [success, cmd] = ParseMGetCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<MGetCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9190,14 +9195,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::MSET:
     {
-        auto [success, cmd] = ParseMSetCommand(args, output);
+        auto [success, cmd] = ParseMSetCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<MSetCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9205,7 +9210,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::MSETNX:
     {
-        auto [success, cmd] = ParseMSetNxCommand(args, output);
+        auto [success, cmd] = ParseMSetNxCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9213,7 +9218,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<MSetNxCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9228,8 +9233,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZAddCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9244,8 +9249,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRemCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9260,8 +9265,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZCardCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9276,8 +9281,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9292,8 +9297,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9308,8 +9313,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9324,8 +9329,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRandMemberCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9340,8 +9345,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZScoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9356,8 +9361,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRankCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9372,8 +9377,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRankCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9388,8 +9393,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZCountCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9404,8 +9409,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9420,8 +9425,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9436,8 +9441,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9452,8 +9457,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRemRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9467,9 +9472,10 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
             return {false, ObjectCommandTxRequest{}};
         }
         return {success,
-                CustomCommandRequest(redis_impl->RedisTableName(ctx->db_id),
-                                     std::make_unique<ZScanWrapper>(
-                                         std::move(key), std::move(cmd)))};
+                CustomCommandRequest(
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<ZScanWrapper>(EloqKey(ctx->ns_id, key),
+                                                   std::move(cmd)))};
     }
     case RedisCommandType::ZPOPMIN:
     {
@@ -9480,8 +9486,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9497,8 +9503,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9514,8 +9520,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZLexCountCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9523,7 +9529,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::ZUNION:
     {
-        auto [success, cmd] = ParseZUnionCommand(args, output);
+        auto [success, cmd] = ParseZUnionCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9531,7 +9537,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZUnionCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9539,7 +9545,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::ZUNIONSTORE:
     {
-        auto [success, cmd] = ParseZUnionStoreCommand(args, output);
+        auto [success, cmd] = ParseZUnionStoreCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9547,7 +9553,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZUnionStoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9555,7 +9561,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::ZINTER:
     {
-        auto [success, cmd] = ParseZInterCommand(args, output);
+        auto [success, cmd] = ParseZInterCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9563,13 +9569,13 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZInterCommand>(std::move(cmd)),
                     false)};
     }
     case RedisCommandType::ZINTERCARD:
     {
-        auto [success, cmd] = ParseZInterCardCommand(args, output);
+        auto [success, cmd] = ParseZInterCardCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9577,13 +9583,13 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZInterCardCommand>(std::move(cmd)),
                     false)};
     }
     case RedisCommandType::ZINTERSTORE:
     {
-        auto [success, cmd] = ParseZInterStoreCommand(args, output);
+        auto [success, cmd] = ParseZInterStoreCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9591,7 +9597,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZInterStoreCommand>(std::move(cmd)),
                     false)};
     }
@@ -9604,8 +9610,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZMScoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9614,7 +9620,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::ZMPOP:
     {
-        auto [success, cmd] = ParseZMPopCommand(args, output);
+        auto [success, cmd] = ParseZMPopCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9622,7 +9628,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZMPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9632,7 +9638,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::ZDIFF:
     {
-        auto [success, cmd] = ParseZDiffCommand(args, output);
+        auto [success, cmd] = ParseZDiffCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9640,7 +9646,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZDiffCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9650,7 +9656,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::ZDIFFSTORE:
     {
-        auto [success, cmd] = ParseZDiffStoreCommand(args, output);
+        auto [success, cmd] = ParseZDiffStoreCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9658,7 +9664,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZDiffStoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9668,7 +9674,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::ZRANGESTORE:
     {
-        auto [success, cmd] = ParseZRangeStoreCommand(args, output);
+        auto [success, cmd] = ParseZRangeStoreCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -9676,7 +9682,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ZRangeStoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9692,8 +9698,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZAddCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9709,8 +9715,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ZRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9726,8 +9732,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SAddCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9742,8 +9748,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SMembersCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9758,8 +9764,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SRemCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9774,8 +9780,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9790,8 +9796,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SCardCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9799,14 +9805,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SINTER:
     {
-        auto [success, cmd] = ParseSInterCommand(args, output);
+        auto [success, cmd] = ParseSInterCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SInterCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9814,14 +9820,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SDIFF:
     {
-        auto [success, cmd] = ParseSDiffCommand(args, output);
+        auto [success, cmd] = ParseSDiffCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SDiffCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9829,14 +9835,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SDIFFSTORE:
     {
-        auto [success, cmd] = ParseSDiffStoreCommand(args, output);
+        auto [success, cmd] = ParseSDiffStoreCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SDiffStoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9844,14 +9850,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SMOVE:
     {
-        auto [success, cmd] = ParseSMoveCommand(args, output);
+        auto [success, cmd] = ParseSMoveCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SMoveCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9866,8 +9872,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<RPushXCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9882,8 +9888,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LIndexCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9898,8 +9904,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LInsertCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9914,8 +9920,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LPushCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9930,8 +9936,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LPushXCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9946,8 +9952,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LRemCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9962,8 +9968,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LTrimCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9978,8 +9984,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LLenCommand>(std::move(cmd)),
                     false,
                     true,
@@ -9994,8 +10000,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LPosCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10010,8 +10016,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<LSetCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10026,8 +10032,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<DumpCommand>(std::move(cmd)),
                     false)};
     }
@@ -10040,8 +10046,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<RestoreCommand>(std::move(cmd)),
                     false)};
     }
@@ -10054,7 +10060,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 CustomCommandRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ScanCommand>(std::move(cmd)))};
         break;
     }
@@ -10067,13 +10073,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 CustomCommandRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<ScanCommand>(std::move(cmd)))};
         break;
     }
     case RedisCommandType::BLMOVE:
     {
-        auto [success, cmd] = ParseBLMoveCommand(args, output, true);
+        auto [success, cmd] =
+            ParseBLMoveCommand(ctx->ns_id, args, output, true);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -10081,7 +10088,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<BLMoveCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10089,7 +10096,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::BLMPOP:
     {
-        auto [success, cmd] = ParseBLMPopCommand(args, output, true);
+        auto [success, cmd] =
+            ParseBLMPopCommand(ctx->ns_id, args, output, true);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -10097,7 +10105,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<BLMPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10105,7 +10113,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::BLPOP:
     {
-        auto [success, cmd] = ParseBLPopCommand(args, output, true);
+        auto [success, cmd] = ParseBLPopCommand(ctx->ns_id, args, output, true);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -10113,7 +10121,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<BLMPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10122,7 +10130,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::BRPOP:
     {
-        auto [success, cmd] = ParseBRPopCommand(args, output, true);
+        auto [success, cmd] = ParseBRPopCommand(ctx->ns_id, args, output, true);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -10130,7 +10138,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<BLMPopCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10139,7 +10147,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::BRPOPLPUSH:
     {
-        auto [success, cmd] = ParseBRPopLPushCommand(args, output, true);
+        auto [success, cmd] =
+            ParseBRPopLPushCommand(ctx->ns_id, args, output, true);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
@@ -10147,7 +10156,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
 
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<BLMoveCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10163,8 +10172,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<GetRangeCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10179,8 +10188,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<FloatOpCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10188,14 +10197,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::BITOP:
     {
-        auto [success, cmd] = ParseBitOpCommand(args, output);
+        auto [success, cmd] = ParseBitOpCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<BitOpCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10203,14 +10212,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SINTERCARD:
     {
-        auto [success, cmd] = ParseSInterCardCommand(args, output);
+        auto [success, cmd] = ParseSInterCardCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SInterCardCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10218,14 +10227,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SINTERSTORE:
     {
-        auto [success, cmd] = ParseSInterStoreCommand(args, output);
+        auto [success, cmd] = ParseSInterStoreCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SInterStoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10240,8 +10249,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SIsMemberCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10256,8 +10265,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SMIsMemberCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10272,8 +10281,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<SRandMemberCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10281,14 +10290,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SUNION:
     {
-        auto [success, cmd] = ParseSUnionCommand(args, output);
+        auto [success, cmd] = ParseSUnionCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SUnionCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10296,14 +10305,14 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
     }
     case RedisCommandType::SUNIONSTORE:
     {
-        auto [success, cmd] = ParseSUnionStoreCommand(args, output);
+        auto [success, cmd] = ParseSUnionStoreCommand(ctx->ns_id, args, output);
         if (!success)
         {
             return {false, MultiObjectCommandTxRequest{}};
         }
         return {success,
                 MultiObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<SUnionStoreCommand>(std::move(cmd)),
                     false,
                     true,
@@ -10319,7 +10328,7 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 CustomCommandRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
+                    redis_impl->RedisTableName(ctx),
                     std::make_unique<RedisFaultInjectCommand>(std::move(cmd)))};
     }
 #endif
@@ -10332,8 +10341,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<RedisMemoryUsageCommand>(std::move(cmd)),
                     false)};
         break;
@@ -10348,8 +10357,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ExpireCommand>(std::move(cmd)),
                     false)};
         break;
@@ -10364,8 +10373,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ExpireCommand>(std::move(cmd)),
                     false)};
         break;
@@ -10380,8 +10389,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ExpireCommand>(std::move(cmd)),
                     false)};
         break;
@@ -10395,8 +10404,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<ExpireCommand>(std::move(cmd)),
                     false)};
         break;
@@ -10411,8 +10420,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {
             success,
-            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx->db_id),
-                                   std::make_unique<EloqKey>(std::move(key)),
+            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx),
+                                   std::make_unique<EloqKey>(ctx->ns_id, key),
                                    std::make_unique<TTLCommand>(std::move(cmd)),
                                    false)};
         break;
@@ -10427,8 +10436,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {
             success,
-            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx->db_id),
-                                   std::make_unique<EloqKey>(std::move(key)),
+            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx),
+                                   std::make_unique<EloqKey>(ctx->ns_id, key),
                                    std::make_unique<TTLCommand>(std::move(cmd)),
                                    false)};
         break;
@@ -10443,8 +10452,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {
             success,
-            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx->db_id),
-                                   std::make_unique<EloqKey>(std::move(key)),
+            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx),
+                                   std::make_unique<EloqKey>(ctx->ns_id, key),
                                    std::make_unique<TTLCommand>(std::move(cmd)),
                                    false)};
         break;
@@ -10459,8 +10468,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {
             success,
-            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx->db_id),
-                                   std::make_unique<EloqKey>(std::move(key)),
+            ObjectCommandTxRequest(redis_impl->RedisTableName(ctx),
+                                   std::make_unique<EloqKey>(ctx->ns_id, key),
                                    std::make_unique<TTLCommand>(std::move(cmd)),
                                    false)};
         break;
@@ -10474,8 +10483,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<PersistCommand>(std::move(cmd)),
                     false)};
         break;
@@ -10489,8 +10498,8 @@ ParseMultiCommand(RedisServiceImpl *redis_impl,
         }
         return {success,
                 ObjectCommandTxRequest(
-                    redis_impl->RedisTableName(ctx->db_id),
-                    std::make_unique<EloqKey>(std::move(key)),
+                    redis_impl->RedisTableName(ctx),
+                    std::make_unique<EloqKey>(ctx->ns_id, key),
                     std::make_unique<GetExCommand>(std::move(cmd)),
                     false)};
         break;
@@ -11150,31 +11159,31 @@ std::tuple<bool, ConfigCommand> ParseConfigCommand(
     return {false, ConfigCommand()};
 }
 
-std::tuple<bool, EloqKey, GetCommand> ParseGetCommand(
+std::tuple<bool, std::string_view, GetCommand> ParseGetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "get");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of args for 'get' command");
-        return {false, EloqKey(), GetCommand()};
+        return {false, std::string_view(), GetCommand()};
     }
-    return {true, EloqKey(args[1]), GetCommand()};
+    return {true, args[1], GetCommand()};
 }
 
-std::tuple<bool, EloqKey, GetDelCommand> ParseGetDelCommand(
+std::tuple<bool, std::string_view, GetDelCommand> ParseGetDelCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "getdel");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of args for 'getdel' command");
-        return {false, EloqKey(), GetDelCommand()};
+        return {false, std::string_view(), GetDelCommand()};
     }
-    return {true, EloqKey(args[1]), GetDelCommand()};
+    return {true, args[1], GetDelCommand()};
 }
 
-std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
+std::tuple<bool, std::string_view, SetCommand> ParseSetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     int flag = 0;
@@ -11186,10 +11195,10 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
         {
             output->OnError(
                 "ERR wrong number of arguments for 'setnx' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
         return {true,
-                EloqKey(args[1]),
+                args[1],
                 SetCommand(args[2], flag | OBJ_SET_SETNX | OBJ_SET_NX)};
     }
     else if (args[0] == "getset")
@@ -11198,9 +11207,9 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
         {
             output->OnError(
                 "ERR wrong number of arguments for 'getset' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
-        return {true, EloqKey(args[1]), SetCommand(args[2], OBJ_GET_SET)};
+        return {true, args[1], SetCommand(args[2], OBJ_GET_SET)};
     }
     else if (args[0] == "setex")
     {
@@ -11208,20 +11217,20 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
         {
             output->OnError(
                 "ERR wrong number of arguments for 'setex' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
 
         int64_t expire_ts_tmp;
         if (!string2ll(args[2].data(), args[2].size(), expire_ts_tmp))
         {
             output->OnError("ERR invalid expire time in 'setex' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
 
         if (expire_ts_tmp < 0)
         {
             output->OnError("invalid expire");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
 
         uint64_t current_ts = txservice::LocalCcShards::ClockTsInMillseconds();
@@ -11229,7 +11238,7 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
         if (EloqKV::will_multiplication_overflow(expire_ts_tmp, 1000ll))
         {
             output->OnError("ERR invalid expire time in 'setex' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
         expire_ts_tmp = expire_ts_tmp * 1000;
 
@@ -11237,13 +11246,12 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
                                            expire_ts_tmp))
         {
             output->OnError("ERR invalid expire time in 'setex' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
 
         uint64_t expire_ts =
             (current_ts + expire_ts_tmp) < 0 ? 0 : (current_ts + expire_ts_tmp);
-        return {
-            true, EloqKey(args[1]), SetCommand(args[3], OBJ_SET_EX, expire_ts)};
+        return {true, args[1], SetCommand(args[3], OBJ_SET_EX, expire_ts)};
     }
     else if (args[0] == "psetex")
     {
@@ -11251,14 +11259,14 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
         {
             output->OnError(
                 "ERR wrong number of arguments for 'psetex' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
 
         int64_t expire_ts_tmp;
         if (!string2ll(args[2].data(), args[2].size(), expire_ts_tmp))
         {
             output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
 
         uint64_t current_ts = txservice::LocalCcShards::ClockTsInMillseconds();
@@ -11267,23 +11275,22 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
                                            expire_ts_tmp))
         {
             output->OnError("ERR invalid expire time in 'psetex' command");
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
 
         uint64_t expire_ts =
             (current_ts + expire_ts_tmp) < 0 ? 0 : (current_ts + expire_ts_tmp);
-        return {
-            true, EloqKey(args[1]), SetCommand(args[3], OBJ_SET_EX, expire_ts)};
+        return {true, args[1], SetCommand(args[3], OBJ_SET_EX, expire_ts)};
     }
 
     if (args.size() < 3ul)
     {
         output->OnError("ERR wrong number of args for 'set' command");
-        return {false, EloqKey(), SetCommand()};
+        return {false, std::string_view(), SetCommand()};
     }
     if (args.size() == 3ul)
     {
-        return {true, EloqKey(args[1]), SetCommand(args[2])};
+        return {true, args[1], SetCommand(args[2])};
     }
 
     uint64_t expire_ts = UINT64_MAX;
@@ -11315,7 +11322,7 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
             {
                 output->OnError(
                     redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
 
             uint64_t current_ts =
@@ -11325,7 +11332,7 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
                                                expire_ts_tmp))
             {
                 output->OnError("ERR invalid expire time in 'psetex' command");
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
 
             expire_ts = (current_ts + expire_ts_tmp) < 0
@@ -11341,7 +11348,7 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
                     args[i + 1].data(), args[i + 1].size(), expire_ts_tmp))
             {
                 output->OnError(" ERR invalid expire time in 'set' command");
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
 
             uint64_t current_ts =
@@ -11350,7 +11357,7 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
             if (EloqKV::will_multiplication_overflow(expire_ts_tmp, 1000ll))
             {
                 output->OnError("ERR invalid expire time in 'set' command");
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
             expire_ts_tmp = expire_ts_tmp * 1000;
 
@@ -11358,7 +11365,7 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
                                                expire_ts_tmp))
             {
                 output->OnError("ERR invalid expire time in 'set' command");
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
 
             expire_ts = (current_ts + expire_ts_tmp) < 0
@@ -11374,13 +11381,13 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
                     args[i + 1].data(), args[i + 1].size(), expire_ts_tmp))
             {
                 output->OnError(" ERR invalid expire time in 'set' command");
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
 
             if (EloqKV::will_multiplication_overflow(expire_ts_tmp, 1000ll))
             {
                 output->OnError("ERR invalid expire time in 'set' command");
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
             expire_ts_tmp = expire_ts_tmp * 1000;
 
@@ -11397,7 +11404,7 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
                     args[i + 1].data(), args[i + 1].size(), expire_ts_tmp))
             {
                 output->OnError(" ERR invalid expire time in 'set' command");
-                return {false, EloqKey(), SetCommand()};
+                return {false, std::string_view(), SetCommand()};
             }
 
             // expire immediately if expire ts is negative
@@ -11413,32 +11420,32 @@ std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
         else
         {
             output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-            return {false, EloqKey(), SetCommand()};
+            return {false, std::string_view(), SetCommand()};
         }
     }
-    return {true, EloqKey(args[1]), SetCommand(args[2], flag, expire_ts)};
+    return {true, args[1], SetCommand(args[2], flag, expire_ts)};
 }
 
-std::tuple<bool, EloqKey, StrLenCommand> ParseStrLenCommand(
+std::tuple<bool, std::string_view, StrLenCommand> ParseStrLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "strlen");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of arguments for 'strlen' command");
-        return {false, EloqKey(), StrLenCommand()};
+        return {false, std::string_view(), StrLenCommand()};
     }
-    return {true, EloqKey(args[1]), StrLenCommand()};
+    return {true, args[1], StrLenCommand()};
 }
 
-std::tuple<bool, EloqKey, GetBitCommand> ParseGetBitCommand(
+std::tuple<bool, std::string_view, GetBitCommand> ParseGetBitCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "getbit");
     if (args.size() != 3ul)
     {
         output->OnError("ERR wrong number of arguments for 'getbit' command");
-        return {false, EloqKey(), GetBitCommand()};
+        return {false, std::string_view(), GetBitCommand()};
     }
 
     int64_t offset;
@@ -11446,20 +11453,20 @@ std::tuple<bool, EloqKey, GetBitCommand> ParseGetBitCommand(
         offset >= 4 * 1024 * 1024 * 1024LL)
     {
         output->OnError("ERR bit offset is not an integer or out of range");
-        return {false, EloqKey(), GetBitCommand()};
+        return {false, std::string_view(), GetBitCommand()};
     }
 
-    return {true, EloqKey(args[1]), GetBitCommand(offset)};
+    return {true, args[1], GetBitCommand(offset)};
 }
 
-std::tuple<bool, EloqKey, GetRangeCommand> ParseGetRangeCommand(
+std::tuple<bool, std::string_view, GetRangeCommand> ParseGetRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "getrange");
     if (args.size() != 4ul)
     {
         output->OnError("ERR wrong number of arguments for 'getrange' command");
-        return {false, EloqKey(), GetRangeCommand()};
+        return {false, std::string_view(), GetRangeCommand()};
     }
 
     int64_t start, end;
@@ -11467,20 +11474,20 @@ std::tuple<bool, EloqKey, GetRangeCommand> ParseGetRangeCommand(
         !string2ll(args[3].data(), args[3].size(), end))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), GetRangeCommand()};
+        return {false, std::string_view(), GetRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), GetRangeCommand(start, end)};
+    return {true, args[1], GetRangeCommand(start, end)};
 }
 
-std::tuple<bool, EloqKey, SetBitCommand> ParseSetBitCommand(
+std::tuple<bool, std::string_view, SetBitCommand> ParseSetBitCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "setbit");
     if (args.size() != 4ul)
     {
         output->OnError("ERR wrong number of arguments for 'setbit' command");
-        return {false, EloqKey(), SetBitCommand()};
+        return {false, std::string_view(), SetBitCommand()};
     }
 
     int64_t offset;
@@ -11488,7 +11495,7 @@ std::tuple<bool, EloqKey, SetBitCommand> ParseSetBitCommand(
         static_cast<uint64_t>(offset) >= MAX_OBJECT_SIZE * 8)
     {
         output->OnError("ERR bit offset is not an integer or out of range");
-        return {false, EloqKey(), SetBitCommand()};
+        return {false, std::string_view(), SetBitCommand()};
     }
 
     int8_t val = -1;
@@ -11506,53 +11513,53 @@ std::tuple<bool, EloqKey, SetBitCommand> ParseSetBitCommand(
     if (val < 0)
     {
         output->OnError("ERR bit offset is not an integer or out of range");
-        return {false, EloqKey(), SetBitCommand()};
+        return {false, std::string_view(), SetBitCommand()};
     }
 
-    return {true, EloqKey(args[1]), SetBitCommand(offset, val)};
+    return {true, args[1], SetBitCommand(offset, val)};
 }
 
-std::tuple<bool, EloqKey, SetRangeCommand> ParseSetRangeCommand(
+std::tuple<bool, std::string_view, SetRangeCommand> ParseSetRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "setrange");
     if (args.size() != 4ul)
     {
         output->OnError("ERR wrong number of arguments for 'setrange' command");
-        return {false, EloqKey(), SetRangeCommand()};
+        return {false, std::string_view(), SetRangeCommand()};
     }
 
     int64_t offset;
     if (!string2ll(args[2].data(), args[2].size(), offset))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), SetRangeCommand()};
+        return {false, std::string_view(), SetRangeCommand()};
     }
 
     if (offset < 0)
     {
         output->OnError("ERR offset is out of range");
-        return {false, EloqKey(), SetRangeCommand()};
+        return {false, std::string_view(), SetRangeCommand()};
     }
 
     if (offset + args[3].size() > MAX_OBJECT_SIZE)
     {
         output->OnError(
             "ERR string exceeds maximum allowed size (MAX_OBJECT_SIZE)");
-        return {false, EloqKey(), SetRangeCommand()};
+        return {false, std::string_view(), SetRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), SetRangeCommand(offset, args[3])};
+    return {true, args[1], SetRangeCommand(offset, args[3])};
 }
 
-std::tuple<bool, EloqKey, BitCountCommand> ParseBitCountCommand(
+std::tuple<bool, std::string_view, BitCountCommand> ParseBitCountCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "bitcount");
     if (args.size() < 2)
     {
         output->OnError("ERR wrong number of arguments for 'bitcount' command");
-        return {false, EloqKey(), BitCountCommand()};
+        return {false, std::string_view(), BitCountCommand()};
     }
 
     if (args.size() != 2)
@@ -11560,7 +11567,7 @@ std::tuple<bool, EloqKey, BitCountCommand> ParseBitCountCommand(
         if (args.size() < 4 || args.size() > 5)
         {
             output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-            return {false, EloqKey(), BitCountCommand()};
+            return {false, std::string_view(), BitCountCommand()};
         }
 
         assert(args.size() >= 4);
@@ -11568,14 +11575,14 @@ std::tuple<bool, EloqKey, BitCountCommand> ParseBitCountCommand(
         if (!string2ll(args[2].data(), args[2].size(), start_offset))
         {
             output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-            return {false, EloqKey(), BitCountCommand()};
+            return {false, std::string_view(), BitCountCommand()};
         }
 
         int64_t end_offset = 0;
         if (!string2ll(args[3].data(), args[3].size(), end_offset))
         {
             output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-            return {false, EloqKey(), BitCountCommand()};
+            return {false, std::string_view(), BitCountCommand()};
         }
 
         BitCountCommand::OffsetType type = BitCountCommand::OffsetType::BYTE;
@@ -11592,41 +11599,39 @@ std::tuple<bool, EloqKey, BitCountCommand> ParseBitCountCommand(
             else
             {
                 output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-                return {false, EloqKey(), BitCountCommand()};
+                return {false, std::string_view(), BitCountCommand()};
             }
         }
 
-        return {true,
-                EloqKey(args[1]),
-                BitCountCommand(start_offset, end_offset, type)};
+        return {true, args[1], BitCountCommand(start_offset, end_offset, type)};
     }
 
     return {true,
-            EloqKey(args[1]),
+            args[1],
             BitCountCommand(0, INT64_MAX, BitCountCommand::OffsetType::BYTE)};
 }
 
-std::tuple<bool, EloqKey, AppendCommand> ParseAppendCommand(
+std::tuple<bool, std::string_view, AppendCommand> ParseAppendCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "append");
     if (args.size() != 3)
     {
         output->OnError("ERR wrong number of arguments for 'append' command");
-        return {false, EloqKey(), AppendCommand()};
+        return {false, std::string_view(), AppendCommand()};
     }
 
-    return {true, EloqKey(args[1]), AppendCommand(args[2])};
+    return {true, args[1], AppendCommand(args[2])};
 }
 
-std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
+std::tuple<bool, std::string_view, BitFieldCommand> ParseBitFieldCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "bitfield");
     if (args.size() < 2)
     {
         output->OnError("ERR wrong number of arguments for 'bitfield' command");
-        return {false, EloqKey(), BitFieldCommand()};
+        return {false, std::string_view(), BitFieldCommand()};
     }
 
     std::vector<BitFieldCommand::SubCommand> vct_cmd;
@@ -11641,7 +11646,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
             if (i + 2 >= args.size())
             {
                 output->OnError("ERR syntax error");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             i++;
@@ -11660,7 +11665,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
             else
             {
                 output->OnError("ERR Invalid OVERFLOW type specified");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
             i++;
             if (i >= args.size())
@@ -11676,7 +11681,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
             if (bovf)
             {
                 output->OnError("ERR syntax error");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             scmd.op_type_ = BitFieldCommand::OpType::GET;
@@ -11692,7 +11697,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
         else
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
 
         if ((scmd.op_type_ == BitFieldCommand::OpType::GET &&
@@ -11701,7 +11706,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
              i + 4 > args.size()))
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
 
         i++;
@@ -11720,7 +11725,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
                 "ERR Invalid bitfield type. Use something like i16 u8. "
                 "Note "
                 "that u64 is not supported but i64 is.");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
 
         int64_t num;
@@ -11731,7 +11736,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
                 "ERR Invalid bitfield type. Use something like i16 u8. "
                 "Note "
                 "that u64 is not supported but i64 is.");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
         scmd.encoding_bits_ = static_cast<int8_t>(num);
 
@@ -11743,7 +11748,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
             {
                 output->OnError(
                     "ERR bit offset is not an integer or out of range");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             scmd.offset_ = num * scmd.encoding_bits_;
@@ -11755,7 +11760,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
             {
                 output->OnError(
                     "ERR bit offset is not an integer or out of range");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             scmd.offset_ = num;
@@ -11771,7 +11776,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
         if (!string2ll(args[i].data(), args[i].size(), num))
         {
             output->OnError("ERR bit offset is not an integer or out of range");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
         scmd.value_ = num;
 
@@ -11779,10 +11784,10 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
         i++;
     }
 
-    return {true, EloqKey(args[1]), BitFieldCommand(std::move(vct_cmd))};
+    return {true, args[1], BitFieldCommand(std::move(vct_cmd))};
 }
 
-std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
+std::tuple<bool, std::string_view, BitFieldCommand> ParseBitFieldRoCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "bitfield_ro");
@@ -11790,7 +11795,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'bitfield_ro' command");
-        return {false, EloqKey(), BitFieldCommand()};
+        return {false, std::string_view(), BitFieldCommand()};
     }
 
     std::vector<BitFieldCommand::SubCommand> vct_cmd;
@@ -11803,7 +11808,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
             if (i + 2 >= args.size())
             {
                 output->OnError("ERR syntax error");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             i++;
@@ -11822,7 +11827,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
             else
             {
                 output->OnError("ERR Invalid OVERFLOW type specified");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             i++;
@@ -11839,12 +11844,12 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
                  stringcomp(args[i], "incrby", 1))
         {
             output->OnError("ERR BITFIELD_RO only supports the GET subcommand");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
         else
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
         scmd.op_type_ = BitFieldCommand::OpType::GET;
 
@@ -11854,7 +11859,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
              i + 4 > args.size()))
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
 
         i++;
@@ -11873,7 +11878,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
                 "ERR Invalid bitfield type. Use something like i16 u8. "
                 "Note "
                 "that u64 is not supported but i64 is.");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
 
         int64_t num;
@@ -11884,7 +11889,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
                 "ERR Invalid bitfield type. Use something like i16 u8. "
                 "Note "
                 "that u64 is not supported but i64 is.");
-            return {false, EloqKey(), BitFieldCommand()};
+            return {false, std::string_view(), BitFieldCommand()};
         }
         scmd.encoding_bits_ = static_cast<int8_t>(num);
 
@@ -11896,7 +11901,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
             {
                 output->OnError(
                     "ERR bit offset is not an integer or out of range");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             scmd.offset_ = num * scmd.encoding_bits_;
@@ -11908,7 +11913,7 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
             {
                 output->OnError(
                     "ERR bit offset is not an integer or out of range");
-                return {false, EloqKey(), BitFieldCommand()};
+                return {false, std::string_view(), BitFieldCommand()};
             }
 
             scmd.offset_ = num;
@@ -11918,10 +11923,10 @@ std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
         i++;
     }
 
-    return {true, EloqKey(args[1]), BitFieldCommand(std::move(vct_cmd))};
+    return {true, args[1], BitFieldCommand(std::move(vct_cmd))};
 }
 
-std::tuple<bool, EloqKey, BitPosCommand> ParseBitPosCommand(
+std::tuple<bool, std::string_view, BitPosCommand> ParseBitPosCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "bitpos");
@@ -11929,12 +11934,12 @@ std::tuple<bool, EloqKey, BitPosCommand> ParseBitPosCommand(
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'bitpos' command");
-        return {false, EloqKey(), BitPosCommand()};
+        return {false, std::string_view(), BitPosCommand()};
     }
     if (args.size() > 6)
     {
         output->OnError("ERR syntax error");
-        return {false, EloqKey(), BitPosCommand()};
+        return {false, std::string_view(), BitPosCommand()};
     }
     int64_t bit_val;
     int64_t start = 0;
@@ -11942,24 +11947,24 @@ std::tuple<bool, EloqKey, BitPosCommand> ParseBitPosCommand(
     if (!string2ll(args[2].data(), args[2].size(), bit_val))
     {
         output->OnError("ERR value is not an integer or out of range");
-        return {false, EloqKey(), BitPosCommand()};
+        return {false, std::string_view(), BitPosCommand()};
     }
     if (bit_val != 0 && bit_val != 1)
     {
         output->OnError("ERR The bit argument must be 1 or 0.");
-        return {false, EloqKey(), BitPosCommand()};
+        return {false, std::string_view(), BitPosCommand()};
     }
 
     if (args.size() >= 4 && !string2ll(args[3].data(), args[3].size(), start))
     {
         output->OnError("ERR value is not an integer or out of range");
-        return {false, EloqKey(), BitPosCommand()};
+        return {false, std::string_view(), BitPosCommand()};
     }
 
     if (args.size() >= 5 && !string2ll(args[4].data(), args[4].size(), end))
     {
         output->OnError("ERR value is not an integer or out of range");
-        return {false, EloqKey(), BitPosCommand()};
+        return {false, std::string_view(), BitPosCommand()};
     }
 
     bool is_byte = true;
@@ -11972,7 +11977,7 @@ std::tuple<bool, EloqKey, BitPosCommand> ParseBitPosCommand(
         else if (!stringcomp(args[5], "byte", 1))
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), BitPosCommand()};
+            return {false, std::string_view(), BitPosCommand()};
         }
     }
 
@@ -11988,12 +11993,14 @@ std::tuple<bool, EloqKey, BitPosCommand> ParseBitPosCommand(
     }
 
     return {true,
-            EloqKey(args[1]),
+            args[1],
             BitPosCommand(static_cast<uint8_t>(bit_val), start, end)};
 }
 
 std::tuple<bool, BitOpCommand> ParseBitOpCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "bitop");
     if (args.size() < 4)
@@ -12038,27 +12045,27 @@ std::tuple<bool, BitOpCommand> ParseBitOpCommand(
 
     for (size_t i = 3; i < args.size(); ++i)
     {
-        s_keys.emplace_back(args[i]);
+        s_keys.emplace_back(ns_prefix, args[i]);
         s_cmds.emplace_back();
     }
 
     return {true,
             BitOpCommand(std::move(s_keys),
                          std::move(s_cmds),
-                         std::make_unique<EloqKey>(args[2]),
+                         std::make_unique<EloqKey>(ns_prefix, args[2]),
                          std::make_unique<SetCommand>(),
                          std::make_unique<DelCommand>(),
                          op_type)};
 }
 
-std::tuple<bool, EloqKey, GetRangeCommand> ParseSubStrCommand(
+std::tuple<bool, std::string_view, GetRangeCommand> ParseSubStrCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "substr");
     if (args.size() != 4)
     {
         output->OnError("ERR wrong number of arguments for 'substr' command");
-        return {false, EloqKey(), GetRangeCommand()};
+        return {false, std::string_view(), GetRangeCommand()};
     }
 
     int64_t start = 0;
@@ -12067,13 +12074,13 @@ std::tuple<bool, EloqKey, GetRangeCommand> ParseSubStrCommand(
         !string2ll(args[3].data(), args[3].size(), end))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), GetRangeCommand()};
+        return {false, std::string_view(), GetRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), GetRangeCommand(start, end)};
+    return {true, args[1], GetRangeCommand(start, end)};
 }
 
-std::tuple<bool, EloqKey, FloatOpCommand> ParseIncrByFloatCommand(
+std::tuple<bool, std::string_view, FloatOpCommand> ParseIncrByFloatCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "incrbyfloat");
@@ -12081,27 +12088,27 @@ std::tuple<bool, EloqKey, FloatOpCommand> ParseIncrByFloatCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'incrbyfloat' command");
-        return {false, EloqKey(), FloatOpCommand()};
+        return {false, std::string_view(), FloatOpCommand()};
     }
 
     long double val;
     if (!string2ld(args[2].data(), args[2].size(), val))
     {
         output->OnError(redis_get_error_messages(RD_ERR_FLOAT_VALUE));
-        return {false, EloqKey(), FloatOpCommand()};
+        return {false, std::string_view(), FloatOpCommand()};
     }
 
-    return {true, EloqKey(args[1]), FloatOpCommand(val)};
+    return {true, args[1], FloatOpCommand(val)};
 }
 
-std::tuple<bool, EloqKey, LRangeCommand> ParseLRangeCommand(
+std::tuple<bool, std::string_view, LRangeCommand> ParseLRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lrange");
     if (args.size() != 4ul)
     {
         output->OnError("ERR wrong number of arguments for 'lrange' command");
-        return {false, EloqKey(), LRangeCommand()};
+        return {false, std::string_view(), LRangeCommand()};
     }
 
     int64_t indexes[2];
@@ -12109,20 +12116,20 @@ std::tuple<bool, EloqKey, LRangeCommand> ParseLRangeCommand(
         !string2ll(args[3].data(), args[3].size(), indexes[1]))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), LRangeCommand()};
+        return {false, std::string_view(), LRangeCommand()};
     }
 
     return {true, args[1], LRangeCommand(indexes[0], indexes[1])};
 }
 
-std::tuple<bool, EloqKey, RPushCommand> ParseRPushCommand(
+std::tuple<bool, std::string_view, RPushCommand> ParseRPushCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "rpush");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'rpush' command");
-        return {false, EloqKey(), RPushCommand()};
+        return {false, std::string_view(), RPushCommand()};
     }
 
     std::vector<EloqString> elements;
@@ -12135,7 +12142,7 @@ std::tuple<bool, EloqKey, RPushCommand> ParseRPushCommand(
     return {true, args[1], RPushCommand(std::move(elements))};
 }
 
-std::tuple<bool, EloqKey, HSetCommand> ParseHSetCommand(
+std::tuple<bool, std::string_view, HSetCommand> ParseHSetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hset" || args[0] == "hmset");
@@ -12145,7 +12152,7 @@ std::tuple<bool, EloqKey, HSetCommand> ParseHSetCommand(
         char buffer[sizeof(fmt) + 5] = {0};
         snprintf(buffer, sizeof(buffer), fmt, args[0].data());
         output->OnError(std::string_view(buffer));
-        return {false, EloqKey(), HSetCommand()};
+        return {false, std::string_view(), HSetCommand()};
     }
 
     HSetCommand::SubType sub_type = args[0] == "hset"
@@ -12174,31 +12181,30 @@ std::tuple<bool, EloqKey, HSetCommand> ParseHSetCommand(
         hset_command_elements.emplace_back(args[i], args[i + 1]);
     }
 
-    return {true,
-            EloqKey(args[1]),
-            HSetCommand(sub_type, std::move(hset_command_elements))};
+    return {
+        true, args[1], HSetCommand(sub_type, std::move(hset_command_elements))};
 }
 
-std::tuple<bool, EloqKey, HGetCommand> ParseHGetCommand(
+std::tuple<bool, std::string_view, HGetCommand> ParseHGetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hget");
     if (args.size() != 3)
     {
         output->OnError("ERR wrong number of arguments for 'hget' command");
-        return {false, EloqKey(), HGetCommand()};
+        return {false, std::string_view(), HGetCommand()};
     }
-    return {true, EloqKey(args[1]), HGetCommand(args[2])};
+    return {true, args[1], HGetCommand(args[2])};
 }
 
-std::tuple<bool, EloqKey, LPushCommand> ParseLPushCommand(
+std::tuple<bool, std::string_view, LPushCommand> ParseLPushCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lpush");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'lpush' command");
-        return {false, EloqKey(), LPushCommand()};
+        return {false, std::string_view(), LPushCommand()};
     }
 
     std::vector<EloqString> elements;
@@ -12211,14 +12217,14 @@ std::tuple<bool, EloqKey, LPushCommand> ParseLPushCommand(
     return {true, args[1], LPushCommand(std::move(elements))};
 }
 
-std::tuple<bool, EloqKey, LPopCommand> ParseLPopCommand(
+std::tuple<bool, std::string_view, LPopCommand> ParseLPopCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lpop");
     if (args.size() < 2 || args.size() > 3)
     {
         output->OnError("ERR wrong number of arguments for 'lpop' command");
-        return {false, EloqKey(), LPopCommand()};
+        return {false, std::string_view(), LPopCommand()};
     }
 
     int64_t count = -1;
@@ -12230,20 +12236,20 @@ std::tuple<bool, EloqKey, LPopCommand> ParseLPopCommand(
     if (!string2ll(args[2].data(), args[2].size(), count) || count < 0)
     {
         output->OnError(redis_get_error_messages(RD_ERR_POSITIVE_INVALID));
-        return {false, EloqKey(), LPopCommand()};
+        return {false, std::string_view(), LPopCommand()};
     }
 
     return {true, args[1], LPopCommand(count)};
 }
 
-std::tuple<bool, EloqKey, RPopCommand> ParseRPopCommand(
+std::tuple<bool, std::string_view, RPopCommand> ParseRPopCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "rpop");
     if (args.size() < 2 || args.size() > 3)
     {
         output->OnError("ERR wrong number of arguments for 'rpop' command");
-        return {false, EloqKey(), RPopCommand()};
+        return {false, std::string_view(), RPopCommand()};
     }
 
     int64_t count = -1;
@@ -12255,14 +12261,16 @@ std::tuple<bool, EloqKey, RPopCommand> ParseRPopCommand(
     if (!string2ll(args[2].data(), args[2].size(), count) || count < 0)
     {
         output->OnError(redis_get_error_messages(RD_ERR_POSITIVE_INVALID));
-        return {false, EloqKey(), RPopCommand()};
+        return {false, std::string_view(), RPopCommand()};
     }
 
     return {true, args[1], RPopCommand(count)};
 }
 
 std::tuple<bool, LMPopCommand> ParseLMPopCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "lmpop");
     if (args.size() < 4)
@@ -12325,75 +12333,77 @@ std::tuple<bool, LMPopCommand> ParseLMPopCommand(
     vct_key.reserve(numkeys);
     for (uint64_t i = 2; i < 2 + numkeys; i++)
     {
-        vct_key.emplace_back(args[i]);
+        vct_key.emplace_back(ns_prefix, args[i]);
     }
 
-    return {true, LMPopCommand(std::move(vct_key), from_left, count)};
+    return {
+        true,
+        LMPopCommand(std::move(vct_key), from_left, count, ns_prefix.size())};
 }
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseIncrCommand(
+std::tuple<bool, std::string_view, IntOpCommand> ParseIncrCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "incr");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of arguments for 'incr' command");
-        return {false, EloqKey(), IntOpCommand()};
+        return {false, std::string_view(), IntOpCommand()};
     }
 
-    return {true, EloqKey(args[1]), IntOpCommand(1)};
+    return {true, args[1], IntOpCommand(1)};
 }
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseDecrCommand(
+std::tuple<bool, std::string_view, IntOpCommand> ParseDecrCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "decr");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of arguments for 'decr' command");
-        return {false, EloqKey(), IntOpCommand()};
+        return {false, std::string_view(), IntOpCommand()};
     }
-    return {true, EloqKey(args[1]), IntOpCommand(-1)};
+    return {true, args[1], IntOpCommand(-1)};
 }
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseIncrByCommand(
+std::tuple<bool, std::string_view, IntOpCommand> ParseIncrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "incrby");
     if (args.size() != 3ul)
     {
         output->OnError("ERR wrong number of arguments for 'incrby' command");
-        return {false, EloqKey(), IntOpCommand()};
+        return {false, std::string_view(), IntOpCommand()};
     }
 
     int64_t incr;
     if (!string2ll(args[2].data(), args[2].size(), incr))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), IntOpCommand()};
+        return {false, std::string_view(), IntOpCommand()};
     }
 
-    return {true, EloqKey(args[1]), IntOpCommand(incr)};
+    return {true, args[1], IntOpCommand(incr)};
 }
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseDecrByCommand(
+std::tuple<bool, std::string_view, IntOpCommand> ParseDecrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "decrby");
     if (args.size() != 3ul)
     {
         output->OnError("ERR wrong number of arguments for 'decrby' command");
-        return {false, EloqKey(), IntOpCommand()};
+        return {false, std::string_view(), IntOpCommand()};
     }
 
     int64_t decr;
     if (!string2ll(args[2].data(), args[2].size(), decr))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), IntOpCommand()};
+        return {false, std::string_view(), IntOpCommand()};
     }
 
-    return {true, EloqKey(args[1]), IntOpCommand(-decr)};
+    return {true, args[1], IntOpCommand(-decr)};
 }
 
 // Zset
@@ -12416,14 +12426,14 @@ bool ZsetCommand::CheckTypeMatch(const txservice::TxRecord &obj)
     return redis_obj.ObjectType() == RedisObjectType::Zset;
 }
 
-std::tuple<bool, EloqKey, ZAddCommand> ParseZAddCommand(
+std::tuple<bool, std::string_view, ZAddCommand> ParseZAddCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zadd");
     if (args.size() < 4)
     {
         output->OnError("ERR wrong number of arguments for 'zadd' command");
-        return {false, EloqKey(), ZAddCommand()};
+        return {false, std::string_view(), ZAddCommand()};
     }
     ZParams zparams;
     size_t i = 2;
@@ -12466,25 +12476,25 @@ std::tuple<bool, EloqKey, ZAddCommand> ParseZAddCommand(
     if (zparams.XX() && zparams.NX())
     {
         output->OnError(redis_get_error_messages(RD_ERR_XX_NX));
-        return {false, EloqKey(), ZAddCommand()};
+        return {false, std::string_view(), ZAddCommand()};
     }
 
     if (zparams.NX() && (zparams.GT() || zparams.LT()))
     {
         output->OnError(redis_get_error_messages(RD_ERR_LT_GT_NX));
-        return {false, EloqKey(), ZAddCommand()};
+        return {false, std::string_view(), ZAddCommand()};
     }
 
     if (zparams.GT() && zparams.LT())
     {
         output->OnError(redis_get_error_messages(RD_ERR_LT_GT_NX));
-        return {false, EloqKey(), ZAddCommand()};
+        return {false, std::string_view(), ZAddCommand()};
     }
 
     if (IsOdd(args.size() - i))
     {
         output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-        return {false, EloqKey(), ZAddCommand()};
+        return {false, std::string_view(), ZAddCommand()};
     }
     std::vector<std::pair<double, EloqString>> elements;
     elements.reserve((args.size() - i) / 2);
@@ -12506,7 +12516,7 @@ std::tuple<bool, EloqKey, ZAddCommand> ParseZAddCommand(
             if (!string2double(args[i].begin(), args[i].size(), num))
             {
                 output->OnError(redis_get_error_messages(RD_ERR_FLOAT_VALUE));
-                return {false, EloqKey(), ZAddCommand()};
+                return {false, std::string_view(), ZAddCommand()};
             }
         }
         elements.emplace_back(num, args[i + 1]);
@@ -12515,19 +12525,19 @@ std::tuple<bool, EloqKey, ZAddCommand> ParseZAddCommand(
     if (elements.empty())
     {
         output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-        return {false, EloqKey(), ZAddCommand()};
+        return {false, std::string_view(), ZAddCommand()};
     }
     if (zparams.INCR())
     {
         if (elements.size() > 1 || elements.empty())
         {
             output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-            return {false, EloqKey(), ZAddCommand()};
+            return {false, std::string_view(), ZAddCommand()};
         }
         else
         {
             return {true,
-                    EloqKey(args[1]),
+                    args[1],
                     ZAddCommand(std::move(*elements.begin()),
                                 zparams,
                                 ZAddCommand::ElementType::pair)};
@@ -12536,7 +12546,7 @@ std::tuple<bool, EloqKey, ZAddCommand> ParseZAddCommand(
     else
     {
         return {true,
-                EloqKey(args[1]),
+                args[1],
                 ZAddCommand(std::move(elements),
                             zparams,
                             ZAddCommand::ElementType::vector)};
@@ -13233,14 +13243,14 @@ std::pair<bool, int> ParseZrangeElement(
     return {true, {RD_OK}};
 }
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrange");
     if (args.size() < 4)
     {
         output->OnError("ERR wrong number of arguments for 'zrange' command");
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
     ZRangeSpec spec;
@@ -13250,10 +13260,10 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeCommand(
     if (!success)
     {
         output->OnError(redis_get_error_messages(err_code));
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZRangeCommand(constraint, std::move(spec))};
+    return {true, args[1], ZRangeCommand(constraint, std::move(spec))};
 }
 
 txservice::ExecResult ZRangeCommand::ExecuteOn(
@@ -13683,14 +13693,14 @@ void ZRemRangeCommand::OutputResult(OutputHandler *reply) const
     }
 }
 
-std::tuple<bool, EloqKey, ZRemCommand> ParseZRemCommand(
+std::tuple<bool, std::string_view, ZRemCommand> ParseZRemCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrem");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'zrem' command");
-        return {false, EloqKey(), ZRemCommand()};
+        return {false, std::string_view(), ZRemCommand()};
     }
     std::vector<EloqString> elements;
     elements.reserve(args.size() - 2);
@@ -13704,7 +13714,7 @@ std::tuple<bool, EloqKey, ZRemCommand> ParseZRemCommand(
         }
     }
 
-    return {true, EloqKey(args[1]), ZRemCommand(std::move(elements))};
+    return {true, args[1], ZRemCommand(std::move(elements))};
 }
 
 ZRemCommand::ZRemCommand(const ZRemCommand &rhs) : ZsetCommand(rhs)
@@ -13796,17 +13806,17 @@ void ZRemCommand::OutputResult(OutputHandler *reply) const
     }
 }
 
-std::tuple<bool, EloqKey, ZScoreCommand> ParseZScoreCommand(
+std::tuple<bool, std::string_view, ZScoreCommand> ParseZScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zscore");
     if (args.size() != 3)
     {
         output->OnError("ERR wrong number of arguments for 'zscore' command");
-        return {false, EloqKey(), ZScoreCommand()};
+        return {false, std::string_view(), ZScoreCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZScoreCommand(args[2])};
+    return {true, args[1], ZScoreCommand(args[2])};
 }
 
 txservice::ExecResult ZScoreCommand::ExecuteOn(
@@ -13883,14 +13893,14 @@ std::pair<bool, std::string> ParseZcountElement(
     return {true, {}};
 }
 
-std::tuple<bool, EloqKey, ZCountCommand> ParseZCountCommand(
+std::tuple<bool, std::string_view, ZCountCommand> ParseZCountCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zcount");
     if (args.size() != 4)
     {
         output->OnError("ERR wrong number of arguments for 'zcount' command");
-        return {false, EloqKey(), ZCountCommand()};
+        return {false, std::string_view(), ZCountCommand()};
     }
 
     ZRangeSpec spec;
@@ -13899,10 +13909,10 @@ std::tuple<bool, EloqKey, ZCountCommand> ParseZCountCommand(
     if (!success)
     {
         output->OnError(err_code);
-        return {false, EloqKey(), ZCountCommand()};
+        return {false, std::string_view(), ZCountCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZCountCommand(std::move(spec))};
+    return {true, args[1], ZCountCommand(std::move(spec))};
 }
 
 txservice::ExecResult ZCountCommand::ExecuteOn(
@@ -14071,17 +14081,17 @@ void ZCountCommand::OutputResult(OutputHandler *reply) const
     }
 }
 
-std::tuple<bool, EloqKey, ZCardCommand> ParseZCardCommand(
+std::tuple<bool, std::string_view, ZCardCommand> ParseZCardCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zcard");
     if (args.size() != 2)
     {
         output->OnError("ERR wrong number of arguments for 'zcount' command");
-        return {false, EloqKey(), ZCardCommand()};
+        return {false, std::string_view(), ZCardCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZCardCommand()};
+    return {true, args[1], ZCardCommand()};
 }
 
 txservice::ExecResult ZCardCommand::ExecuteOn(const txservice::TxObject &object)
@@ -16356,7 +16366,7 @@ void RedisMemoryUsageCommand::OutputResult(OutputHandler *reply) const
     }
 }
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByRankCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeByRankCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrangebyrank");
@@ -16364,7 +16374,7 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByRankCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zrangebyrank' command");
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
     ZRangeConstraint constraint;
@@ -16375,13 +16385,13 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByRankCommand(
     if (!success)
     {
         output->OnError(redis_get_error_messages(err_code));
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZRangeCommand(constraint, std::move(spec))};
+    return {true, args[1], ZRangeCommand(constraint, std::move(spec))};
 }
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByScoreCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeByScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrangebyscore");
@@ -16389,7 +16399,7 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByScoreCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zrangebyscore' command");
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
     ZRangeConstraint constraint;
@@ -16400,13 +16410,13 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByScoreCommand(
     if (!success)
     {
         output->OnError(redis_get_error_messages(err_code));
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZRangeCommand(constraint, std::move(spec))};
+    return {true, args[1], ZRangeCommand(constraint, std::move(spec))};
 }
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByLexCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeByLexCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrangebylex");
@@ -16414,7 +16424,7 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByLexCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zrangebylex' command");
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
     ZRangeConstraint constraint;
@@ -16425,13 +16435,13 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByLexCommand(
     if (!success)
     {
         output->OnError(redis_get_error_messages(err_code));
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZRangeCommand(constraint, std::move(spec))};
+    return {true, args[1], ZRangeCommand(constraint, std::move(spec))};
 }
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRevRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrevrange");
@@ -16439,7 +16449,7 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zrevrange' command");
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
     ZRangeConstraint constraint;
@@ -16451,13 +16461,13 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeCommand(
     if (!success)
     {
         output->OnError(redis_get_error_messages(err_code));
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZRangeCommand(constraint, std::move(spec))};
+    return {true, args[1], ZRangeCommand(constraint, std::move(spec))};
 }
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByScoreCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRevRangeByScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrevrangebyscore");
@@ -16465,7 +16475,7 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByScoreCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zrevrangebyscore' command");
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
     ZRangeConstraint constraint;
@@ -16477,13 +16487,13 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByScoreCommand(
     if (!success)
     {
         output->OnError(redis_get_error_messages(err_code));
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZRangeCommand(constraint, std::move(spec))};
+    return {true, args[1], ZRangeCommand(constraint, std::move(spec))};
 }
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByLexCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRevRangeByLexCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrevrangebylex");
@@ -16491,7 +16501,7 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByLexCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zrevrangebylex' command");
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
     ZRangeConstraint constraint;
@@ -16503,10 +16513,10 @@ std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByLexCommand(
     if (!success)
     {
         output->OnError(redis_get_error_messages(err_code));
-        return {false, EloqKey(), ZRangeCommand()};
+        return {false, std::string_view(), ZRangeCommand()};
     }
 
-    return {true, EloqKey(args[1]), ZRangeCommand(constraint, std::move(spec))};
+    return {true, args[1], ZRangeCommand(constraint, std::move(spec))};
 }
 
 std::pair<bool, std::string> ParseZRemRangeElement(
@@ -16588,14 +16598,14 @@ std::pair<bool, std::string> ParseZRemRangeElement(
     return {true, ""};
 }
 
-std::tuple<bool, EloqKey, ZRemRangeCommand> ParseZRemRangeCommand(
+std::tuple<bool, std::string_view, ZRemRangeCommand> ParseZRemRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     if (args.size() < 4)
     {
         output->OnError(
             "ERR wrong number of arguments for 'zremrangeby...' command");
-        return {false, EloqKey(), ZRemRangeCommand()};
+        return {false, std::string_view(), ZRemRangeCommand()};
     }
 
     ZRangeType range_type;
@@ -16622,14 +16632,13 @@ std::tuple<bool, EloqKey, ZRemRangeCommand> ParseZRemRangeCommand(
     if (!success)
     {
         output->OnError(err_code);
-        return {false, EloqKey(), ZRemRangeCommand()};
+        return {false, std::string_view(), ZRemRangeCommand()};
     }
 
-    return {
-        true, EloqKey(args[1]), ZRemRangeCommand(range_type, std::move(spec))};
+    return {true, args[1], ZRemRangeCommand(range_type, std::move(spec))};
 }
 
-std::tuple<bool, EloqKey, ZLexCountCommand> ParseZLexCountCommand(
+std::tuple<bool, std::string_view, ZLexCountCommand> ParseZLexCountCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zlexcount");
@@ -16637,14 +16646,14 @@ std::tuple<bool, EloqKey, ZLexCountCommand> ParseZLexCountCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zlexcount' command");
-        return {false, EloqKey(), ZLexCountCommand()};
+        return {false, std::string_view(), ZLexCountCommand()};
     }
 
     if (args[2] == "+" || args[3] == "-")
     {
         ZRangeSpec spec;
         spec.null_ = true;
-        return {true, EloqKey(args[1]), ZLexCountCommand(std::move(spec))};
+        return {true, args[1], ZLexCountCommand(std::move(spec))};
     }
 
     auto [ec_lex_start, bool_lex_start, lex_start, negative] =
@@ -16655,7 +16664,7 @@ std::tuple<bool, EloqKey, ZLexCountCommand> ParseZLexCountCommand(
     if (!ec_lex_start || !ec_lex_end)
     {
         output->OnError(redis_get_error_messages(RD_ERR_MIN_MAX_NOT_STRING));
-        return {false, EloqKey(), ZLexCountCommand()};
+        return {false, std::string_view(), ZLexCountCommand()};
     }
 
     ZRangeSpec spec;
@@ -16666,68 +16675,60 @@ std::tuple<bool, EloqKey, ZLexCountCommand> ParseZLexCountCommand(
     spec.minex_ = bool_lex_start;
     spec.maxex_ = bool_lex_end;
 
-    return {true, EloqKey(args[1]), ZLexCountCommand(std::move(spec))};
+    return {true, args[1], ZLexCountCommand(std::move(spec))};
 }
 
-std::tuple<bool, EloqKey, ZPopCommand> ParseZPopMinCommand(
+std::tuple<bool, std::string_view, ZPopCommand> ParseZPopMinCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zpopmin");
     if (args.size() < 2 || args.size() > 3)
     {
         output->OnError("ERR wrong number of arguments for 'zpopmin' command");
-        return {false, EloqKey(), ZPopCommand()};
+        return {false, std::string_view(), ZPopCommand()};
     }
 
     if (args.size() == 2)
     {
-        return {true,
-                EloqKey(args[1]),
-                ZPopCommand(ZPopCommand::PopType::POPMIN, 1)};
+        return {true, args[1], ZPopCommand(ZPopCommand::PopType::POPMIN, 1)};
     }
 
     int64_t count = 0;
     if (!string2ll(args[2].data(), args[2].size(), count) || count < 0)
     {
         output->OnError(redis_get_error_messages(RD_ERR_POSITIVE_INVALID));
-        return {false, EloqKey(), ZPopCommand()};
+        return {false, std::string_view(), ZPopCommand()};
     }
 
-    return {true,
-            EloqKey(args[1]),
-            ZPopCommand(ZPopCommand::PopType::POPMIN, count)};
+    return {true, args[1], ZPopCommand(ZPopCommand::PopType::POPMIN, count)};
 }
 
-std::tuple<bool, EloqKey, ZPopCommand> ParseZPopMaxCommand(
+std::tuple<bool, std::string_view, ZPopCommand> ParseZPopMaxCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zpopmax");
     if (args.size() < 2 || args.size() > 3)
     {
         output->OnError("ERR wrong number of arguments for 'zpopmax' command");
-        return {false, EloqKey(), ZPopCommand()};
+        return {false, std::string_view(), ZPopCommand()};
     }
 
     if (args.size() == 2)
     {
-        return {true,
-                EloqKey(args[1]),
-                ZPopCommand(ZPopCommand::PopType::POPMAX, 1)};
+        return {true, args[1], ZPopCommand(ZPopCommand::PopType::POPMAX, 1)};
     }
 
     int64_t count = 0;
     if (!string2ll(args[2].data(), args[2].size(), count) || count < 0)
     {
         output->OnError(redis_get_error_messages(RD_ERR_POSITIVE_INVALID));
-        return {false, EloqKey(), ZPopCommand()};
+        return {false, std::string_view(), ZPopCommand()};
     }
 
-    return {true,
-            EloqKey(args[1]),
-            ZPopCommand(ZPopCommand::PopType::POPMAX, count)};
+    return {true, args[1], ZPopCommand(ZPopCommand::PopType::POPMAX, count)};
 }
 
-std::tuple<bool, EloqKey, ZScanCommand> ParseZScanCommand(
+std::tuple<bool, std::string_view, ZScanCommand> ParseZScanCommand(
     RedisConnectionContext *ctx,
     const std::vector<std::string_view> &args,
     OutputHandler *output)
@@ -16737,14 +16738,14 @@ std::tuple<bool, EloqKey, ZScanCommand> ParseZScanCommand(
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'zscan' command");
-        return {false, EloqKey(), ZScanCommand()};
+        return {false, std::string_view(), ZScanCommand()};
     }
 
     uint64_t cursor;
     if (!string2ull(args[2].data(), args[2].size(), cursor))
     {
         output->OnError(redis_get_error_messages(RD_ERR_INVALID_CURSOR));
-        return {false, EloqKey(), ZScanCommand()};
+        return {false, std::string_view(), ZScanCommand()};
     }
 
     // parse cursor
@@ -16771,7 +16772,7 @@ std::tuple<bool, EloqKey, ZScanCommand> ParseZScanCommand(
     if (IsOdd(args.size() - args_index))
     {
         output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-        return {false, EloqKey(), ZScanCommand()};
+        return {false, std::string_view(), ZScanCommand()};
     }
 
     // According to the redis command implementation, the query is
@@ -16791,24 +16792,24 @@ std::tuple<bool, EloqKey, ZScanCommand> ParseZScanCommand(
             {
                 output->OnError(
                     redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-                return {false, EloqKey(), ZScanCommand()};
+                return {false, std::string_view(), ZScanCommand()};
             }
             if (count < 1)
             {
                 output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-                return {false, EloqKey(), ZScanCommand()};
+                return {false, std::string_view(), ZScanCommand()};
             }
         }
         else
         {
             output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-            return {false, EloqKey(), ZScanCommand()};
+            return {false, std::string_view(), ZScanCommand()};
         }
         args_index += 2;
     }
 
     return {true,
-            EloqKey(args[1]),
+            args[1],
             ZScanCommand(with_cursor,
                          std::move(cursor_field),
                          cursor_score,
@@ -16817,7 +16818,7 @@ std::tuple<bool, EloqKey, ZScanCommand> ParseZScanCommand(
                          count)};
 }
 
-std::tuple<bool, EloqKey, ZRandMemberCommand> ParseZRandMemberCommand(
+std::tuple<bool, std::string_view, ZRandMemberCommand> ParseZRandMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zrandmember");
@@ -16825,7 +16826,7 @@ std::tuple<bool, EloqKey, ZRandMemberCommand> ParseZRandMemberCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'zrandmember' command");
-        return {false, EloqKey(), ZRandMemberCommand()};
+        return {false, std::string_view(), ZRandMemberCommand()};
     }
 
     bool count_provided = false;
@@ -16853,13 +16854,13 @@ std::tuple<bool, EloqKey, ZRandMemberCommand> ParseZRandMemberCommand(
         if (!parse_count_succeed)
         {
             output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-            return {false, EloqKey(), ZRandMemberCommand()};
+            return {false, std::string_view(), ZRandMemberCommand()};
         }
         else if (count <= LLONG_MIN || count >= LLONG_MAX)
         {
             output->OnError(
                 redis_get_error_messages(RD_ERR_VALUE_OUT_OF_RANGE));
-            return {false, EloqKey(), ZRandMemberCommand()};
+            return {false, std::string_view(), ZRandMemberCommand()};
         }
     }
 
@@ -16868,17 +16869,17 @@ std::tuple<bool, EloqKey, ZRandMemberCommand> ParseZRandMemberCommand(
         if (!parse_count_succeed)
         {
             output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-            return {false, EloqKey(), ZRandMemberCommand()};
+            return {false, std::string_view(), ZRandMemberCommand()};
         }
         else if (!parse_withscores_succeed)
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), ZRandMemberCommand()};
+            return {false, std::string_view(), ZRandMemberCommand()};
         }
         else if (count <= LLONG_MIN / 2 || count > (LLONG_MAX - 1) / 2)
         {
             output->OnError(redis_get_error_messages(RD_ERR_POSITIVE_INVALID));
-            return {false, EloqKey(), ZRandMemberCommand()};
+            return {false, std::string_view(), ZRandMemberCommand()};
         }
         else
         {
@@ -16886,12 +16887,11 @@ std::tuple<bool, EloqKey, ZRandMemberCommand> ParseZRandMemberCommand(
         }
     }
 
-    return {true,
-            EloqKey(args[1]),
-            ZRandMemberCommand(count, with_scores, count_provided)};
+    return {
+        true, args[1], ZRandMemberCommand(count, with_scores, count_provided)};
 }
 
-std::tuple<bool, EloqKey, ZRankCommand> ParseZRankCommand(
+std::tuple<bool, std::string_view, ZRankCommand> ParseZRankCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     // ZRANK key member [WITHSCORE]
@@ -16900,7 +16900,7 @@ std::tuple<bool, EloqKey, ZRankCommand> ParseZRankCommand(
     if (args.size() < 2 || args.size() > 4)
     {
         output->OnError("ERR wrong number of arguments for 'zrank' command");
-        return {false, EloqKey(), ZRankCommand()};
+        return {false, std::string_view(), ZRankCommand()};
     }
 
     bool with_score = false;
@@ -16914,14 +16914,14 @@ std::tuple<bool, EloqKey, ZRankCommand> ParseZRankCommand(
         else
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), ZRankCommand()};
+            return {false, std::string_view(), ZRankCommand()};
         }
     }
 
-    return {true, EloqKey(args[1]), ZRankCommand(args[2], with_score, false)};
+    return {true, args[1], ZRankCommand(args[2], with_score, false)};
 }
 
-std::tuple<bool, EloqKey, ZRankCommand> ParseZRevRankCommand(
+std::tuple<bool, std::string_view, ZRankCommand> ParseZRevRankCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     // ZREVRANK key member [WITHSCORE]
@@ -16930,7 +16930,7 @@ std::tuple<bool, EloqKey, ZRankCommand> ParseZRevRankCommand(
     if (args.size() < 2 || args.size() > 4)
     {
         output->OnError("ERR wrong number of arguments for 'zrevrank' command");
-        return {false, EloqKey(), ZRankCommand()};
+        return {false, std::string_view(), ZRankCommand()};
     }
 
     bool with_score = false;
@@ -16944,21 +16944,21 @@ std::tuple<bool, EloqKey, ZRankCommand> ParseZRevRankCommand(
         else
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), ZRankCommand()};
+            return {false, std::string_view(), ZRankCommand()};
         }
     }
 
-    return {true, EloqKey(args[1]), ZRankCommand(args[2], with_score, true)};
+    return {true, args[1], ZRankCommand(args[2], with_score, true)};
 }
 
-std::tuple<bool, EloqKey, ZMScoreCommand> ParseZMScoreCommand(
+std::tuple<bool, std::string_view, ZMScoreCommand> ParseZMScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zmscore");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'zmscore' command");
-        return {false, EloqKey(), ZMScoreCommand()};
+        return {false, std::string_view(), ZMScoreCommand()};
     }
 
     std::vector<EloqString> vct;
@@ -16967,11 +16967,13 @@ std::tuple<bool, EloqKey, ZMScoreCommand> ParseZMScoreCommand(
         vct.emplace_back(args[i]);
     }
 
-    return {true, EloqKey(args[1]), ZMScoreCommand(std::move(vct))};
+    return {true, args[1], ZMScoreCommand(std::move(vct))};
 }
 
 std::pair<bool, ZMPopCommand> ParseZMPopCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zmpop");
     if (args.size() < 4)
@@ -17030,24 +17032,26 @@ std::pair<bool, ZMPopCommand> ParseZMPopCommand(
     vct_cmd.reserve(num);
     for (size_t i = 0; i < num; i++)
     {
-        vct_key.emplace_back(args[i + 2]);
+        vct_key.emplace_back(ns_prefix, args[i + 2]);
         vct_cmd.emplace_back(ptype, count);
     }
 
-    return {true, ZMPopCommand(std::move(vct_key), std::move(vct_cmd))};
+    return {
+        true,
+        ZMPopCommand(std::move(vct_key), std::move(vct_cmd), ns_prefix.size())};
 }
 
-std::tuple<bool, EloqKey, TypeCommand> ParseTypeCommand(
+std::tuple<bool, std::string_view, TypeCommand> ParseTypeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "type");
     if (args.size() != 2)
     {
         output->OnError("ERR wrong number of arguments for 'type' command");
-        return {false, EloqKey(), TypeCommand()};
+        return {false, std::string_view(), TypeCommand()};
     }
 
-    return {true, EloqKey(args[1]), TypeCommand()};
+    return {true, args[1], TypeCommand()};
 }
 
 static bool ParseSetOpOptionArgs(const std::vector<std::string_view> &args,
@@ -17145,7 +17149,9 @@ static bool ParseSetOpOptionArgs(const std::vector<std::string_view> &args,
 }
 
 std::tuple<bool, ZUnionCommand> ParseZUnionCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zunion");
     if (args.size() < 3)
@@ -17190,7 +17196,7 @@ std::tuple<bool, ZUnionCommand> ParseZUnionCommand(
 
     for (size_t idx = 2; idx < 2 + (size_t) num_key; ++idx)
     {
-        vct_key.emplace_back(args[idx]);
+        vct_key.emplace_back(ns_prefix, args[idx]);
     }
 
     for (size_t idx = 0; idx < vct_key.size(); ++idx)
@@ -17207,7 +17213,9 @@ std::tuple<bool, ZUnionCommand> ParseZUnionCommand(
 }
 
 std::tuple<bool, ZUnionStoreCommand> ParseZUnionStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zunionstore");
     if (args.size() < 4)
@@ -17253,7 +17261,7 @@ std::tuple<bool, ZUnionStoreCommand> ParseZUnionStoreCommand(
 
     for (size_t idx = 3; idx < 3 + (size_t) num_key; ++idx)
     {
-        vct_key.emplace_back(args[idx]);
+        vct_key.emplace_back(ns_prefix, args[idx]);
     }
 
     for (size_t idx = 0; idx < vct_key.size(); ++idx)
@@ -17266,11 +17274,13 @@ std::tuple<bool, ZUnionStoreCommand> ParseZUnionStoreCommand(
                                std::move(vct_cmd),
                                aggregate_type,
                                std::move(weights),
-                               args[1])};
+                               EloqKey(ns_prefix, args[1]))};
 }
 
 std::tuple<bool, ZInterCommand> ParseZInterCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zinter");
     if (args.size() < 3)
@@ -17315,7 +17325,7 @@ std::tuple<bool, ZInterCommand> ParseZInterCommand(
 
     for (size_t idx = 2; idx < 2 + (size_t) num_key; ++idx)
     {
-        vct_key.emplace_back(args[idx]);
+        vct_key.emplace_back(ns_prefix, args[idx]);
     }
 
     for (size_t idx = 0; idx < vct_key.size(); ++idx)
@@ -17332,7 +17342,9 @@ std::tuple<bool, ZInterCommand> ParseZInterCommand(
 }
 
 std::tuple<bool, ZInterStoreCommand> ParseZInterStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zinterstore");
     if (args.size() < 4)
@@ -17378,7 +17390,7 @@ std::tuple<bool, ZInterStoreCommand> ParseZInterStoreCommand(
 
     for (size_t idx = 3; idx < 3 + (size_t) num_key; ++idx)
     {
-        vct_key.emplace_back(args[idx]);
+        vct_key.emplace_back(ns_prefix, args[idx]);
     }
 
     for (size_t idx = 0; idx < vct_key.size(); ++idx)
@@ -17391,11 +17403,13 @@ std::tuple<bool, ZInterStoreCommand> ParseZInterStoreCommand(
                                std::move(vct_cmd),
                                aggregate_type,
                                std::move(weights),
-                               args[1])};
+                               EloqKey(ns_prefix, args[1]))};
 }
 
 std::tuple<bool, ZDiffCommand> ParseZDiffCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zdiff");
     if (args.size() < 3)
@@ -17446,7 +17460,7 @@ std::tuple<bool, ZDiffCommand> ParseZDiffCommand(
 
     for (size_t idx = 2; idx < 2 + static_cast<size_t>(num_key); ++idx)
     {
-        vct_key.emplace_back(args[idx]);
+        vct_key.emplace_back(ns_prefix, args[idx]);
         ZRangeSpec spec;
         spec.opt_start_ = 0;
         spec.opt_end_ = -1;
@@ -17462,7 +17476,9 @@ std::tuple<bool, ZDiffCommand> ParseZDiffCommand(
 }
 
 std::tuple<bool, ZRangeStoreCommand> ParseZRangeStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zrangestore");
     if (args.size() < 5)
@@ -17498,11 +17514,16 @@ std::tuple<bool, ZRangeStoreCommand> ParseZRangeStoreCommand(
     }
 
     return {true,
-            ZRangeStoreCommand(args[2], constraint, std::move(spec), args[1])};
+            ZRangeStoreCommand(EloqKey(ns_prefix, args[2]),
+                               constraint,
+                               std::move(spec),
+                               EloqKey(ns_prefix, args[1]))};
 }
 
 std::tuple<bool, ZDiffStoreCommand> ParseZDiffStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zdiffstore");
     if (args.size() < 4)
@@ -17539,7 +17560,7 @@ std::tuple<bool, ZDiffStoreCommand> ParseZDiffStoreCommand(
 
     for (size_t idx = 3; idx < 3 + static_cast<size_t>(num_key); ++idx)
     {
-        vct_key.emplace_back(args[idx]);
+        vct_key.emplace_back(ns_prefix, args[idx]);
         ZRangeSpec spec;
         spec.opt_start_ = 0;
         spec.opt_end_ = -1;
@@ -17548,17 +17569,19 @@ std::tuple<bool, ZDiffStoreCommand> ParseZDiffStoreCommand(
 
     vct_cmd[0].constraint_.opt_withscores_ = true;
     return {true,
-            ZDiffStoreCommand(std::move(vct_key), std::move(vct_cmd), args[1])};
+            ZDiffStoreCommand(std::move(vct_key),
+                              std::move(vct_cmd),
+                              EloqKey(ns_prefix, args[1]))};
 }
 
-std::tuple<bool, EloqKey, ZAddCommand> ParseZIncrByCommand(
+std::tuple<bool, std::string_view, ZAddCommand> ParseZIncrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "zincrby");
     if (args.size() != 4)
     {
         output->OnError("ERR wrong number of arguments for 'zincrby' command");
-        return {false, EloqKey(), ZAddCommand()};
+        return {false, std::string_view(), ZAddCommand()};
     }
 
     ZParams zparams;
@@ -17579,7 +17602,7 @@ std::tuple<bool, EloqKey, ZAddCommand> ParseZIncrByCommand(
         if (!string2double(args[2].begin(), args[2].size(), ele.first))
         {
             output->OnError("ERR value is not a valid float");
-            return {false, EloqKey(), ZAddCommand()};
+            return {false, std::string_view(), ZAddCommand()};
         }
     }
 
@@ -17587,12 +17610,14 @@ std::tuple<bool, EloqKey, ZAddCommand> ParseZIncrByCommand(
 
     return {
         true,
-        EloqKey(args[1]),
+        args[1],
         ZAddCommand(std::move(ele), zparams, ZAddCommand::ElementType::pair)};
 }
 
 std::tuple<bool, ZInterCardCommand> ParseZInterCardCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "zintercard");
 
@@ -17652,7 +17677,7 @@ std::tuple<bool, ZInterCardCommand> ParseZInterCardCommand(
 
     for (int64_t i = 2; i < num_key + 2; i++)
     {
-        vct_key.emplace_back(args[i]);
+        vct_key.emplace_back(ns_prefix, args[i]);
         vct_cmd.emplace_back(false);
     }
 
@@ -17661,7 +17686,9 @@ std::tuple<bool, ZInterCardCommand> ParseZInterCardCommand(
 }
 
 std::pair<bool, MDelCommand> ParseDelCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "del" || args[0] == "unlink");
     bool lazy_delete = args[0] == "unlink";
@@ -17685,7 +17712,7 @@ std::pair<bool, MDelCommand> ParseDelCommand(
         if (s.find(*it) == s.end())
         {
             s.insert(*it);
-            vct_key.emplace_back(*it);
+            vct_key.emplace_back(ns_prefix, *it);
             vct_cmd.emplace_back(lazy_delete);
         }
     }
@@ -17694,7 +17721,9 @@ std::pair<bool, MDelCommand> ParseDelCommand(
 }
 
 std::pair<bool, MExistsCommand> ParseExistsCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "exists");
     if (args.size() < 2)
@@ -17716,7 +17745,7 @@ std::pair<bool, MExistsCommand> ParseExistsCommand(
         auto key_it = key_to_cmd_ptr.find(*it);
         if (key_it == key_to_cmd_ptr.end())
         {
-            vct_key.emplace_back(*it);
+            vct_key.emplace_back(ns_prefix, *it);
             vct_cmd.emplace_back(1);
             key_to_cmd_ptr[*it] = &vct_cmd.back();
         }
@@ -17730,7 +17759,9 @@ std::pair<bool, MExistsCommand> ParseExistsCommand(
 }
 
 std::pair<bool, MSetCommand> ParseMSetCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "mset");
     if (args.size() < 3 || args.size() % 2 == 0)
@@ -17752,7 +17783,7 @@ std::pair<bool, MSetCommand> ParseMSetCommand(
         auto key_it = key_to_cmd_ptr.find(*it);
         if (key_it == key_to_cmd_ptr.end())
         {
-            vct_key.emplace_back(*it);
+            vct_key.emplace_back(ns_prefix, *it);
             vct_cmd.emplace_back(*(it + 1));
             key_to_cmd_ptr[*it] = &vct_cmd.back();
         }
@@ -17765,7 +17796,9 @@ std::pair<bool, MSetCommand> ParseMSetCommand(
 }
 
 std::pair<bool, MSetNxCommand> ParseMSetNxCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "msetnx");
     if (args.size() < 3 || args.size() % 2 == 0)
@@ -17792,7 +17825,7 @@ std::pair<bool, MSetNxCommand> ParseMSetNxCommand(
         auto key_it = key_to_cmd_ptr.find(*it);
         if (key_it == key_to_cmd_ptr.end())
         {
-            keys.emplace_back(*it);
+            keys.emplace_back(ns_prefix, *it);
             exist_cmds.emplace_back(1);
             set_cmds.emplace_back(*(it + 1));
             key_to_cmd_ptr[*it] = {&exist_cmds.back(), &set_cmds.back()};
@@ -17810,7 +17843,9 @@ std::pair<bool, MSetNxCommand> ParseMSetNxCommand(
 }
 
 std::pair<bool, MGetCommand> ParseMGetCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "mget");
     if (args.size() < 2)
@@ -17834,7 +17869,7 @@ std::pair<bool, MGetCommand> ParseMGetCommand(
         GetCommand *cmd_ptr = nullptr;
         if (key_it == key_to_cmd_ptr.end())
         {
-            vct_key.emplace_back(*it);
+            vct_key.emplace_back(ns_prefix, *it);
             vct_cmd.emplace_back();
             cmd_ptr = &vct_cmd.back();
             key_to_cmd_ptr[*it] = cmd_ptr;
@@ -18118,11 +18153,10 @@ bool SortCommand::Load(RedisServiceImpl *redis_impl,
                        txservice::TransactionExecution *txm,
                        OutputHandler *error,
                        const txservice::TableName *table_name,
-                       const std::string_view &key,
+                       const EloqKey &eloq_key,
                        RedisObjectType &obj_type,
                        std::vector<std::string> &values)
 {
-    EloqKey eloq_key(key);
     SortableLoadCommand cmd;
     ObjectCommandTxRequest req(table_name, &eloq_key, &cmd, false, true, txm);
     bool success = redis_impl->ExecuteTxRequest(txm, &req, nullptr, error);
@@ -18152,6 +18186,7 @@ bool SortCommand::MultiGet(RedisServiceImpl *redis_impl,
                            txservice::TransactionExecution *txm,
                            OutputHandler *error,
                            const TableName *table_name,
+                           std::string_view ns_prefix,
                            const Pattern &pattern,
                            const std::vector<AccessKey> &access_keys,
                            std::vector<std::optional<std::string>> &values)
@@ -18170,7 +18205,7 @@ bool SortCommand::MultiGet(RedisServiceImpl *redis_impl,
 
         for (const AccessKey &access : access_keys)
         {
-            keys.emplace_back(std::string_view(access.object_key_));
+            keys.emplace_back(ns_prefix, access.object_key_);
             cmds.emplace_back(std::string_view(access.field_key_.value()));
         }
 
@@ -18206,7 +18241,7 @@ bool SortCommand::MultiGet(RedisServiceImpl *redis_impl,
 
         for (const AccessKey &access : access_keys)
         {
-            keys.emplace_back(std::move(access.object_key_));
+            keys.emplace_back(ns_prefix, access.object_key_);
             cmds.emplace_back();
         }
 
@@ -18240,10 +18275,9 @@ bool SortCommand::Store(RedisServiceImpl *redis_impl,
                         txservice::TransactionExecution *txm,
                         OutputHandler *error,
                         const txservice::TableName *table_name,
-                        const std::string_view &key,
+                        const EloqKey &eloq_key,
                         std::vector<EloqString> values)
 {
-    EloqKey eloq_key(key);
     StoreListCommand cmd(std::move(values));
     ObjectCommandTxRequest req(table_name, &eloq_key, &cmd, false, true, txm);
     bool success = redis_impl->ExecuteTxRequest(txm, &req, nullptr, error);
@@ -18397,7 +18431,9 @@ SortCommand::AccessKey SortCommand::Pattern::Pattern::MakeAccessKey(
 }
 
 std::pair<bool, MWatchCommand> ParseWatchCommand(
-    const std::vector<std::string> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "watch");
     if (args.size() < 2)
@@ -18413,20 +18449,20 @@ std::pair<bool, MWatchCommand> ParseWatchCommand(
 
     for (auto it = args.begin() + 1; it != args.end(); it++)
     {
-        vct_key.emplace_back(*it);
+        vct_key.emplace_back(ns_prefix, *it);
         vct_cmd.emplace_back();
     }
     return {true, MWatchCommand(std::move(vct_key), std::move(vct_cmd))};
 }
 
-std::tuple<bool, EloqKey, SAddCommand> ParseSAddCommand(
+std::tuple<bool, std::string_view, SAddCommand> ParseSAddCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "sadd");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'sadd' command");
-        return {false, EloqKey(), SAddCommand()};
+        return {false, std::string_view(), SAddCommand()};
     }
 
     std::vector<EloqString> set_elements;
@@ -18443,30 +18479,30 @@ std::tuple<bool, EloqKey, SAddCommand> ParseSAddCommand(
         set_elements.emplace_back(args[i]);
     }
 
-    return {true, EloqKey(args[1]), SAddCommand(std::move(set_elements))};
+    return {true, args[1], SAddCommand(std::move(set_elements))};
 }
 
-std::tuple<bool, EloqKey, SMembersCommand> ParseSMembersCommand(
+std::tuple<bool, std::string_view, SMembersCommand> ParseSMembersCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "smembers");
     if (args.size() != 2)
     {
         output->OnError("ERR wrong number of arguments for 'smerbers' command");
-        return {false, EloqKey(), SMembersCommand()};
+        return {false, std::string_view(), SMembersCommand()};
     }
 
-    return {true, EloqKey(args[1]), SMembersCommand()};
+    return {true, args[1], SMembersCommand()};
 }
 
-std::tuple<bool, EloqKey, SRemCommand> ParseSRemCommand(
+std::tuple<bool, std::string_view, SRemCommand> ParseSRemCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "srem");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'sadd' command");
-        return {false, EloqKey(), SRemCommand()};
+        return {false, std::string_view(), SRemCommand()};
     }
 
     std::vector<EloqString> set_elements;
@@ -18483,24 +18519,26 @@ std::tuple<bool, EloqKey, SRemCommand> ParseSRemCommand(
         set_elements.emplace_back(args[i]);
     }
 
-    return {true, EloqKey(args[1]), SRemCommand(std::move(set_elements))};
+    return {true, args[1], SRemCommand(std::move(set_elements))};
 }
 
-std::tuple<bool, EloqKey, SCardCommand> ParseSCardCommand(
+std::tuple<bool, std::string_view, SCardCommand> ParseSCardCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "scard");
     if (args.size() != 2)
     {
         output->OnError("ERR wrong number of arguments for 'scard' command");
-        return {false, EloqKey(), SCardCommand()};
+        return {false, std::string_view(), SCardCommand()};
     }
 
-    return {true, EloqKey(args[1]), SCardCommand()};
+    return {true, args[1], SCardCommand()};
 }
 
 std::tuple<bool, SDiffCommand> ParseSDiffCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "sdiff");
     if (args.size() < 2)
@@ -18517,7 +18555,7 @@ std::tuple<bool, SDiffCommand> ParseSDiffCommand(
 
     for (auto it = args.begin() + 1; it != args.end(); it++)
     {
-        vct_key.emplace_back(*it);
+        vct_key.emplace_back(ns_prefix, *it);
         vct_cmd.emplace_back();
     }
 
@@ -18525,7 +18563,9 @@ std::tuple<bool, SDiffCommand> ParseSDiffCommand(
 }
 
 std::tuple<bool, SDiffStoreCommand> ParseSDiffStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "sdiffstore");
     if (args.size() < 3)
@@ -18543,16 +18583,20 @@ std::tuple<bool, SDiffStoreCommand> ParseSDiffStoreCommand(
 
     for (auto it = args.begin() + 2; it != args.end(); it++)
     {
-        vct_key.emplace_back(*it);
+        vct_key.emplace_back(ns_prefix, *it);
         vct_cmd.emplace_back();
     }
 
     return {true,
-            SDiffStoreCommand(std::move(vct_key), std::move(vct_cmd), args[1])};
+            SDiffStoreCommand(std::move(vct_key),
+                              std::move(vct_cmd),
+                              EloqKey(ns_prefix, args[1]))};
 }
 
 std::tuple<bool, SInterCommand> ParseSInterCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "sinter");
     if (args.size() < 2)
@@ -18569,7 +18613,7 @@ std::tuple<bool, SInterCommand> ParseSInterCommand(
 
     for (auto it = args.begin() + 1; it != args.end(); it++)
     {
-        vct_key.emplace_back(*it);
+        vct_key.emplace_back(ns_prefix, *it);
         vct_cmd.emplace_back();
     }
 
@@ -18577,7 +18621,9 @@ std::tuple<bool, SInterCommand> ParseSInterCommand(
 }
 
 std::tuple<bool, SInterStoreCommand> ParseSInterStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "sinterstore");
     if (args.size() < 3)
@@ -18595,17 +18641,20 @@ std::tuple<bool, SInterStoreCommand> ParseSInterStoreCommand(
 
     for (auto it = args.begin() + 2; it != args.end(); it++)
     {
-        vct_key.emplace_back(*it);
+        vct_key.emplace_back(ns_prefix, *it);
         vct_cmd.emplace_back();
     }
 
-    return {
-        true,
-        SInterStoreCommand(std::move(vct_key), std::move(vct_cmd), args[1])};
+    return {true,
+            SInterStoreCommand(std::move(vct_key),
+                               std::move(vct_cmd),
+                               EloqKey(ns_prefix, args[1]))};
 }
 
 std::tuple<bool, SInterCardCommand> ParseSInterCardCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "sintercard");
     if (args.size() < 3)
@@ -18660,7 +18709,7 @@ std::tuple<bool, SInterCardCommand> ParseSInterCardCommand(
 
     for (int64_t i = 2; i < num + 2; i++)
     {
-        vct_key.emplace_back(args[i]);
+        vct_key.emplace_back(ns_prefix, args[i]);
         vct_cmd.emplace_back();
     }
 
@@ -18668,7 +18717,7 @@ std::tuple<bool, SInterCardCommand> ParseSInterCardCommand(
             SInterCardCommand(std::move(vct_key), std::move(vct_cmd), limit)};
 }
 
-std::tuple<bool, EloqKey, SIsMemberCommand> ParseSIsMemberCommand(
+std::tuple<bool, std::string_view, SIsMemberCommand> ParseSIsMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "sismember");
@@ -18676,13 +18725,13 @@ std::tuple<bool, EloqKey, SIsMemberCommand> ParseSIsMemberCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'sismember' command");
-        return {false, EloqKey(), SIsMemberCommand()};
+        return {false, std::string_view(), SIsMemberCommand()};
     }
 
-    return {true, EloqKey(args[1]), SIsMemberCommand(args[2])};
+    return {true, args[1], SIsMemberCommand(args[2])};
 }
 
-std::tuple<bool, EloqKey, SMIsMemberCommand> ParseSMIsMemberCommand(
+std::tuple<bool, std::string_view, SMIsMemberCommand> ParseSMIsMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "smismember");
@@ -18690,7 +18739,7 @@ std::tuple<bool, EloqKey, SMIsMemberCommand> ParseSMIsMemberCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'smismember' command");
-        return {false, EloqKey(), SMIsMemberCommand()};
+        return {false, std::string_view(), SMIsMemberCommand()};
     }
 
     std::vector<EloqString> mems;
@@ -18700,11 +18749,13 @@ std::tuple<bool, EloqKey, SMIsMemberCommand> ParseSMIsMemberCommand(
         mems.emplace_back(*sv_it);
     }
 
-    return {true, EloqKey(args[1]), SMIsMemberCommand(std::move(mems))};
+    return {true, args[1], SMIsMemberCommand(std::move(mems))};
 }
 
 std::tuple<bool, SMoveCommand> ParseSMoveCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "smove");
     if (args.size() != 4)
@@ -18717,14 +18768,16 @@ std::tuple<bool, SMoveCommand> ParseSMoveCommand(
     mem.emplace_back(args[3]);
 
     return {true,
-            SMoveCommand(EloqKey(args[1]),
+            SMoveCommand(EloqKey(ns_prefix, args[1]),
                          SRemCommand(std::move(mem)),
-                         EloqKey(args[2]),
+                         EloqKey(ns_prefix, args[2]),
                          SAddCommand(std::vector<EloqString>(), false))};
 }
 
 std::tuple<bool, LMoveCommand> ParseLMoveCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "lmove");
     if (args.size() != 5)
@@ -18764,11 +18817,16 @@ std::tuple<bool, LMoveCommand> ParseLMoveCommand(
     }
 
     return {true,
-            LMoveCommand(args[1], is_left_for_src, args[2], is_left_for_dst)};
+            LMoveCommand(EloqKey(ns_prefix, args[1]),
+                         is_left_for_src,
+                         EloqKey(ns_prefix, args[2]),
+                         is_left_for_dst)};
 }
 
 std::tuple<bool, RPopLPushCommand> ParseRPopLPushCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "rpoplpush");
     if (args.size() != 3)
@@ -18778,11 +18836,15 @@ std::tuple<bool, RPopLPushCommand> ParseRPopLPushCommand(
         return {false, RPopLPushCommand()};
     }
 
-    return {true, RPopLPushCommand(args[1], args[2])};
+    return {true,
+            RPopLPushCommand(EloqKey(ns_prefix, args[1]),
+                             EloqKey(ns_prefix, args[2]))};
 }
 
 std::tuple<bool, SUnionCommand> ParseSUnionCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "sunion");
     if (args.size() < 2)
@@ -18799,7 +18861,7 @@ std::tuple<bool, SUnionCommand> ParseSUnionCommand(
 
     for (size_t i = 1; i < sz; i++)
     {
-        vct_key.emplace_back(args[i]);
+        vct_key.emplace_back(ns_prefix, args[i]);
         vct_cmd.emplace_back();
     }
 
@@ -18807,7 +18869,9 @@ std::tuple<bool, SUnionCommand> ParseSUnionCommand(
 }
 
 std::tuple<bool, SUnionStoreCommand> ParseSUnionStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output)
 {
     assert(args[0] == "sunionstore");
     if (args.size() < 3)
@@ -18825,16 +18889,17 @@ std::tuple<bool, SUnionStoreCommand> ParseSUnionStoreCommand(
 
     for (size_t i = 2; i < sz; i++)
     {
-        vct_key.emplace_back(args[i]);
+        vct_key.emplace_back(ns_prefix, args[i]);
         vct_cmd.emplace_back();
     }
 
-    return {
-        true,
-        SUnionStoreCommand(std::move(vct_key), std::move(vct_cmd), args[1])};
+    return {true,
+            SUnionStoreCommand(std::move(vct_key),
+                               std::move(vct_cmd),
+                               EloqKey(ns_prefix, args[1]))};
 }
 
-std::tuple<bool, EloqKey, SRandMemberCommand> ParseSRandMemberCommand(
+std::tuple<bool, std::string_view, SRandMemberCommand> ParseSRandMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "srandmember");
@@ -18842,7 +18907,7 @@ std::tuple<bool, EloqKey, SRandMemberCommand> ParseSRandMemberCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'srandmember' command");
-        return {false, EloqKey(), SRandMemberCommand()};
+        return {false, std::string_view(), SRandMemberCommand()};
     }
 
     bool count_provided = false;
@@ -18857,33 +18922,33 @@ std::tuple<bool, EloqKey, SRandMemberCommand> ParseSRandMemberCommand(
         {
             output->OnError(
                 redis_get_error_messages(RD_ERR_NUMBER_GREATER_ZERO));
-            return {false, EloqKey(), SRandMemberCommand()};
+            return {false, std::string_view(), SRandMemberCommand()};
         }
     }
 
     if (count <= LLONG_MIN || count >= LLONG_MAX)
     {
         output->OnError(redis_get_error_messages(RD_ERR_VALUE_OUT_OF_RANGE));
-        return {false, EloqKey(), SRandMemberCommand()};
+        return {false, std::string_view(), SRandMemberCommand()};
     }
 
-    return {true, EloqKey(args[1]), SRandMemberCommand(count, count_provided)};
+    return {true, args[1], SRandMemberCommand(count, count_provided)};
 }
 
-std::tuple<bool, EloqKey, SPopCommand> ParseSPopCommand(
+std::tuple<bool, std::string_view, SPopCommand> ParseSPopCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "spop");
     if (args.size() != 2 && args.size() != 3)
     {
         output->OnError("ERR wrong number of arguments for 'spop' command");
-        return {false, EloqKey(), SPopCommand()};
+        return {false, std::string_view(), SPopCommand()};
     }
 
     int64_t count = -1;
     if (args.size() == 2)
     {
-        return {true, EloqKey(args[1]), SPopCommand(count)};
+        return {true, args[1], SPopCommand(count)};
     }
 
     if (args.size() == 3)
@@ -18891,27 +18956,27 @@ std::tuple<bool, EloqKey, SPopCommand> ParseSPopCommand(
         if (!string2ll(args[2].data(), args[2].size(), count) || count < 0)
         {
             output->OnError(redis_get_error_messages(RD_ERR_POSITIVE_INVALID));
-            return {false, EloqKey(), SPopCommand()};
+            return {false, std::string_view(), SPopCommand()};
         }
     }
 
     if (count >= LLONG_MAX)
     {
         output->OnError(redis_get_error_messages(RD_ERR_VALUE_OUT_OF_RANGE));
-        return {false, EloqKey(), SPopCommand()};
+        return {false, std::string_view(), SPopCommand()};
     }
 
-    return {true, EloqKey(args[1]), SPopCommand(count)};
+    return {true, args[1], SPopCommand(count)};
 }
 
-std::tuple<bool, EloqKey, SScanCommand> ParseSScanCommand(
+std::tuple<bool, std::string_view, SScanCommand> ParseSScanCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "sscan");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'sscan' command");
-        return {false, EloqKey(), SScanCommand()};
+        return {false, std::string_view(), SScanCommand()};
     }
 
     int64_t cursor = 0;
@@ -18922,19 +18987,19 @@ std::tuple<bool, EloqKey, SScanCommand> ParseSScanCommand(
     if (!string2ll(args[2].data(), args[2].size(), cursor))
     {
         output->OnError(redis_get_error_messages(RD_ERR_INVALID_CURSOR));
-        return {false, EloqKey(), SScanCommand()};
+        return {false, std::string_view(), SScanCommand()};
     }
     if (cursor < 0)
     {
         output->OnError(redis_get_error_messages(RD_ERR_WRONG_TYPE));
-        return {false, EloqKey(), SScanCommand()};
+        return {false, std::string_view(), SScanCommand()};
     }
 
     size_t pos = 3;
     if (IsOdd(args.size() - pos))
     {
         output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-        return {false, EloqKey(), SScanCommand()};
+        return {false, std::string_view(), SScanCommand()};
     }
     while (pos < args.size())
     {
@@ -18949,35 +19014,34 @@ std::tuple<bool, EloqKey, SScanCommand> ParseSScanCommand(
             {
                 output->OnError(
                     redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-                return {false, EloqKey(), SScanCommand()};
+                return {false, std::string_view(), SScanCommand()};
             }
             if (count < 1)
             {
                 output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-                return {false, EloqKey(), SScanCommand()};
+                return {false, std::string_view(), SScanCommand()};
             }
         }
         else
         {
             output->OnError(redis_get_error_messages(RD_ERR_WRONG_TYPE));
-            return {false, EloqKey(), SScanCommand()};
+            return {false, std::string_view(), SScanCommand()};
         }
 
         pos += 2;
     }
 
-    return {
-        true, EloqKey(args[1]), SScanCommand(cursor, match, pattern, count)};
+    return {true, args[1], SScanCommand(cursor, match, pattern, count)};
 }
 
-std::tuple<bool, EloqKey, HDelCommand> ParseHDelCommand(
+std::tuple<bool, std::string_view, HDelCommand> ParseHDelCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hdel");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'hdel' command");
-        return {false, EloqKey(), HDelCommand()};
+        return {false, std::string_view(), HDelCommand()};
     }
     std::vector<EloqString> elements;
     elements.reserve(args.size() - 2);
@@ -18991,29 +19055,29 @@ std::tuple<bool, EloqKey, HDelCommand> ParseHDelCommand(
         }
     }
 
-    return {true, EloqKey(args[1]), HDelCommand(std::move(elements))};
+    return {true, args[1], HDelCommand(std::move(elements))};
 }
 
-std::tuple<bool, EloqKey, HExistsCommand> ParseHExistsCommand(
+std::tuple<bool, std::string_view, HExistsCommand> ParseHExistsCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hexists");
     if (args.size() != 3)
     {
         output->OnError("ERR wrong number of arguments for 'hexists' command");
-        return {false, EloqKey(), HExistsCommand()};
+        return {false, std::string_view(), HExistsCommand()};
     }
-    return {true, EloqKey(args[1]), HExistsCommand(args[2])};
+    return {true, args[1], HExistsCommand(args[2])};
 }
 
-std::tuple<bool, EloqKey, HMGetCommand> ParseHMGetCommand(
+std::tuple<bool, std::string_view, HMGetCommand> ParseHMGetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hmget");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'hmget' command");
-        return {false, EloqKey(), HMGetCommand()};
+        return {false, std::string_view(), HMGetCommand()};
     }
 
     std::vector<EloqString> hmget_command_fields;
@@ -19024,63 +19088,62 @@ std::tuple<bool, EloqKey, HMGetCommand> ParseHMGetCommand(
         hmget_command_fields.emplace_back(args[i]);
     }
 
-    return {
-        true, EloqKey(args[1]), HMGetCommand(std::move(hmget_command_fields))};
+    return {true, args[1], HMGetCommand(std::move(hmget_command_fields))};
 }
 
-std::tuple<bool, EloqKey, HKeysCommand> ParseHKeysCommand(
+std::tuple<bool, std::string_view, HKeysCommand> ParseHKeysCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hkeys");
     if (args.size() != 2)
     {
         output->OnError("ERR wrong number of arguments for 'hkeys' command");
-        return {false, EloqKey(), HKeysCommand()};
+        return {false, std::string_view(), HKeysCommand()};
     }
 
-    return {true, EloqKey(args[1]), HKeysCommand()};
+    return {true, args[1], HKeysCommand()};
 }
 
-std::tuple<bool, EloqKey, HValsCommand> ParseHValsCommand(
+std::tuple<bool, std::string_view, HValsCommand> ParseHValsCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hvals");
     if (args.size() != 2)
     {
         output->OnError("ERR wrong number of arguments for 'hvals' command");
-        return {false, EloqKey(), HValsCommand()};
+        return {false, std::string_view(), HValsCommand()};
     }
 
-    return {true, EloqKey(args[1]), HValsCommand()};
+    return {true, args[1], HValsCommand()};
 }
 
-std::tuple<bool, EloqKey, HGetAllCommand> ParseHGetAllCommand(
+std::tuple<bool, std::string_view, HGetAllCommand> ParseHGetAllCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hgetall");
     if (args.size() != 2)
     {
         output->OnError("ERR wrong number of arguments for 'hgetall' command");
-        return {false, EloqKey(), HGetAllCommand()};
+        return {false, std::string_view(), HGetAllCommand()};
     }
 
-    return {true, EloqKey(args[1]), HGetAllCommand()};
+    return {true, args[1], HGetAllCommand()};
 }
 
-std::tuple<bool, EloqKey, HSetNxCommand> ParseHSetNxCommand(
+std::tuple<bool, std::string_view, HSetNxCommand> ParseHSetNxCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hsetnx");
     if (args.size() != 4)
     {
         output->OnError("ERR wrong number of arguments for 'hsetnx' command");
-        return {false, EloqKey(), HSetNxCommand()};
+        return {false, std::string_view(), HSetNxCommand()};
     }
 
-    return {true, EloqKey(args[1]), HSetNxCommand(args[2], args[3])};
+    return {true, args[1], HSetNxCommand(args[2], args[3])};
 }
 
-std::tuple<bool, EloqKey, HRandFieldCommand> ParseHRandFieldCommand(
+std::tuple<bool, std::string_view, HRandFieldCommand> ParseHRandFieldCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hrandfield");
@@ -19088,11 +19151,11 @@ std::tuple<bool, EloqKey, HRandFieldCommand> ParseHRandFieldCommand(
     {
         output->OnError(
             "ERR wrong number of arguments for 'hrandfield' command");
-        return {false, EloqKey(), HRandFieldCommand()};
+        return {false, std::string_view(), HRandFieldCommand()};
     }
     else if (args.size() == 2)
     {
-        return {true, EloqKey(args[1]), HRandFieldCommand()};
+        return {true, args[1], HRandFieldCommand()};
     }
     else
     {
@@ -19100,14 +19163,14 @@ std::tuple<bool, EloqKey, HRandFieldCommand> ParseHRandFieldCommand(
         if (!string2ll(args[2].data(), args[2].size(), count))
         {
             output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-            return {false, EloqKey(), HRandFieldCommand()};
+            return {false, std::string_view(), HRandFieldCommand()};
         }
 
         if (args.size() > 4 ||
             (args.size() == 4 && strcasecmp(args[3].data(), "withvalues")))
         {
             output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-            return {false, EloqKey(), HRandFieldCommand()};
+            return {false, std::string_view(), HRandFieldCommand()};
         }
 
         bool with_values = args.size() == 4;
@@ -19116,43 +19179,43 @@ std::tuple<bool, EloqKey, HRandFieldCommand> ParseHRandFieldCommand(
         {
             output->OnError(
                 redis_get_error_messages(RD_ERR_VALUE_OUT_OF_RANGE));
-            return {false, EloqKey(), HRandFieldCommand()};
+            return {false, std::string_view(), HRandFieldCommand()};
         }
         else if (with_values &&
                  (count <= LLONG_MIN / 2 || count > (LLONG_MAX - 1) / 2))
         {
             output->OnError(
                 redis_get_error_messages(RD_ERR_VALUE_OUT_OF_RANGE));
-            return {false, EloqKey(), HRandFieldCommand()};
+            return {false, std::string_view(), HRandFieldCommand()};
         }
 
-        return {true, EloqKey(args[1]), HRandFieldCommand(count, with_values)};
+        return {true, args[1], HRandFieldCommand(count, with_values)};
     }
-    return {false, EloqKey(), HRandFieldCommand()};
+    return {false, std::string_view(), HRandFieldCommand()};
 }
 
-std::tuple<bool, EloqKey, HScanCommand> ParseHScanCommand(
+std::tuple<bool, std::string_view, HScanCommand> ParseHScanCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hscan");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'hscan' command");
-        return {false, EloqKey(), HScanCommand()};
+        return {false, std::string_view(), HScanCommand()};
     }
 
     int64_t cursor = 0;
     if (!string2ll(args[2].data(), args[2].size(), cursor))
     {
         output->OnError(redis_get_error_messages(RD_ERR_INVALID_CURSOR));
-        return {false, EloqKey(), HScanCommand()};
+        return {false, std::string_view(), HScanCommand()};
     }
     if (cursor < 0)
     {
         output->OnError(
             "WRONGTYPE Operation against a key holding the wrong kind of "
             "value");
-        return {false, EloqKey(), HScanCommand()};
+        return {false, std::string_view(), HScanCommand()};
     }
 
     size_t args_index = 3;
@@ -19166,7 +19229,7 @@ std::tuple<bool, EloqKey, HScanCommand> ParseHScanCommand(
     //     !stringcomp(args.back(), "novalues", 1))
     // {
     //     output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-    //     return {false, EloqKey(), HScanCommand()};
+    //     return {false, std::string_view(), HScanCommand()};
     // }
 
     // According to the redis command implementation, the query is
@@ -19187,7 +19250,7 @@ std::tuple<bool, EloqKey, HScanCommand> ParseHScanCommand(
             {
                 output->OnError(
                     redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-                return {false, EloqKey(), HScanCommand()};
+                return {false, std::string_view(), HScanCommand()};
             }
             args_index += 2;
         }
@@ -19199,102 +19262,103 @@ std::tuple<bool, EloqKey, HScanCommand> ParseHScanCommand(
         else
         {
             output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-            return {false, EloqKey(), HScanCommand()};
+            return {false, std::string_view(), HScanCommand()};
         }
     }
 
     return {true,
-            EloqKey(args[1]),
+            args[1],
             HScanCommand(cursor, match, std::move(pattern), count, novalues)};
 }
 
-std::tuple<bool, EloqKey, HIncrByCommand> ParseHIncrByCommand(
+std::tuple<bool, std::string_view, HIncrByCommand> ParseHIncrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hincrby");
     if (args.size() != 4)
     {
         output->OnError("ERR wrong number of arguments for 'hincrby' command");
-        return {false, EloqKey(), HIncrByCommand()};
+        return {false, std::string_view(), HIncrByCommand()};
     }
 
     int64_t score;
     if (!EloqKV::string2ll(args[3].data(), args[3].size(), score))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), HIncrByCommand()};
+        return {false, std::string_view(), HIncrByCommand()};
     }
 
-    return {true, EloqKey(args[1]), HIncrByCommand(args[2], score)};
+    return {true, args[1], HIncrByCommand(args[2], score)};
 }
 
-std::tuple<bool, EloqKey, HIncrByFloatCommand> ParseHIncrByFloatCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+std::tuple<bool, std::string_view, HIncrByFloatCommand>
+ParseHIncrByFloatCommand(const std::vector<std::string_view> &args,
+                         OutputHandler *output)
 {
     assert(args[0] == "hincrbyfloat");
     if (args.size() != 4)
     {
         output->OnError(
             "ERR wrong number of arguments for 'hincrbyfloat' command");
-        return {false, EloqKey(), HIncrByFloatCommand()};
+        return {false, std::string_view(), HIncrByFloatCommand()};
     }
 
     long double val;
     if (!string2ld(args[3].data(), args[3].size(), val))
     {
         output->OnError(redis_get_error_messages(RD_ERR_FLOAT_VALUE));
-        return {false, EloqKey(), HIncrByFloatCommand()};
+        return {false, std::string_view(), HIncrByFloatCommand()};
     }
 
-    return {true, EloqKey(args[1]), HIncrByFloatCommand(args[2], val)};
+    return {true, args[1], HIncrByFloatCommand(args[2], val)};
 }
 
-std::tuple<bool, EloqKey, HLenCommand> ParseHLenCommand(
+std::tuple<bool, std::string_view, HLenCommand> ParseHLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hlen");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of arguments for 'hlen' command");
-        return {false, EloqKey(), HLenCommand()};
+        return {false, std::string_view(), HLenCommand()};
     }
-    return {true, EloqKey(args[1]), HLenCommand()};
+    return {true, args[1], HLenCommand()};
 }
 
-std::tuple<bool, EloqKey, HStrLenCommand> ParseHStrLenCommand(
+std::tuple<bool, std::string_view, HStrLenCommand> ParseHStrLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "hstrlen");
     if (args.size() != 3ul)
     {
         output->OnError("ERR wrong number of arguments for 'hstrlen' command");
-        return {false, EloqKey(), HStrLenCommand()};
+        return {false, std::string_view(), HStrLenCommand()};
     }
 
     const std::string_view &field = args[2];
-    return {true, EloqKey(args[1]), HStrLenCommand(field)};
+    return {true, args[1], HStrLenCommand(field)};
 }
 
-std::tuple<bool, EloqKey, LLenCommand> ParseLLenCommand(
+std::tuple<bool, std::string_view, LLenCommand> ParseLLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "llen");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of arguments for 'llen' command");
-        return {false, EloqKey(), LLenCommand()};
+        return {false, std::string_view(), LLenCommand()};
     }
-    return {true, EloqKey(args[1]), LLenCommand()};
+    return {true, args[1], LLenCommand()};
 }
 
-std::tuple<bool, EloqKey, LTrimCommand> ParseLTrimCommand(
+std::tuple<bool, std::string_view, LTrimCommand> ParseLTrimCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "ltrim");
     if (args.size() != 4ul)
     {
         output->OnError("ERR wrong number of arguments for 'ltrim' command");
-        return {false, EloqKey(), LTrimCommand()};
+        return {false, std::string_view(), LTrimCommand()};
     }
 
     int64_t indexes[2];
@@ -19302,40 +19366,40 @@ std::tuple<bool, EloqKey, LTrimCommand> ParseLTrimCommand(
         !string2ll(args[3].data(), args[3].size(), indexes[1]))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), LTrimCommand()};
+        return {false, std::string_view(), LTrimCommand()};
     }
 
     return {true, args[1], LTrimCommand(indexes[0], indexes[1])};
 }
 
-std::tuple<bool, EloqKey, LIndexCommand> ParseLIndexCommand(
+std::tuple<bool, std::string_view, LIndexCommand> ParseLIndexCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lindex");
     if (args.size() != 3ul)
     {
         output->OnError("ERR wrong number of arguments for 'lindex' command");
-        return {false, EloqKey(), LIndexCommand()};
+        return {false, std::string_view(), LIndexCommand()};
     }
 
     int64_t index;
     if (!string2ll(args[2].data(), args[2].size(), index))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), LIndexCommand()};
+        return {false, std::string_view(), LIndexCommand()};
     }
 
     return {true, args[1], LIndexCommand(index)};
 }
 
-std::tuple<bool, EloqKey, LInsertCommand> ParseLInsertCommand(
+std::tuple<bool, std::string_view, LInsertCommand> ParseLInsertCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "linsert");
     if (args.size() != 5)
     {
         output->OnError("ERR wrong number of arguments for 'linsert' command");
-        return {false, EloqKey(), LInsertCommand()};
+        return {false, std::string_view(), LInsertCommand()};
     }
 
     bool is_before;
@@ -19351,20 +19415,20 @@ std::tuple<bool, EloqKey, LInsertCommand> ParseLInsertCommand(
     else
     {
         output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-        return {false, EloqKey(), LInsertCommand()};
+        return {false, std::string_view(), LInsertCommand()};
     }
 
     return {true, args[1], LInsertCommand(is_before, args[3], args[4])};
 }
 
-std::tuple<bool, EloqKey, LPosCommand> ParseLPosCommand(
+std::tuple<bool, std::string_view, LPosCommand> ParseLPosCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lpos");
     if (args.size() < 3 || args.size() > 9)
     {
         output->OnError("ERR wrong number of arguments for 'lpos' command");
-        return {false, EloqKey(), LPosCommand()};
+        return {false, std::string_view(), LPosCommand()};
     }
 
     int64_t rank = 1;
@@ -19380,20 +19444,20 @@ std::tuple<bool, EloqKey, LPosCommand> ParseLPosCommand(
             {
                 output->OnError(
                     redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-                return {false, EloqKey(), LPosCommand()};
+                return {false, std::string_view(), LPosCommand()};
             }
 
             if (rank == 0)
             {
                 output->OnError(redis_get_error_messages(RD_ERR_ZERO_RANK));
-                return {false, EloqKey(), LPosCommand()};
+                return {false, std::string_view(), LPosCommand()};
             }
             else if (rank <= LLONG_MIN || rank >= LLONG_MAX)
             {
                 // RANK does not accept LLONG_MIN as its value
                 output->OnError(
                     redis_get_error_messages(RD_ERR_VALUE_OUT_OF_RANGE));
-                return {false, EloqKey(), LPosCommand()};
+                return {false, std::string_view(), LPosCommand()};
             }
         }
         else if (stringcomp(args[i], "count", 1) && i + 1 < args.size())
@@ -19402,7 +19466,7 @@ std::tuple<bool, EloqKey, LPosCommand> ParseLPosCommand(
             {
                 output->OnError(
                     "ERR value is not an unsigned integer or out of range");
-                return {false, EloqKey(), LPosCommand()};
+                return {false, std::string_view(), LPosCommand()};
             }
         }
         else if (stringcomp(args[i], "maxlen", 1) && i + 1 < args.size())
@@ -19411,67 +19475,67 @@ std::tuple<bool, EloqKey, LPosCommand> ParseLPosCommand(
             {
                 output->OnError(
                     "ERR value is not an unsigned integer or out of range");
-                return {false, EloqKey(), LPosCommand()};
+                return {false, std::string_view(), LPosCommand()};
             }
         }
         else
         {
             output->OnError("ERR syntax error");
-            return {false, EloqKey(), LPosCommand()};
+            return {false, std::string_view(), LPosCommand()};
         }
     }
 
     return {true, args[1], LPosCommand(args[2], rank, count, len)};
 }
 
-std::tuple<bool, EloqKey, LSetCommand> ParseLSetCommand(
+std::tuple<bool, std::string_view, LSetCommand> ParseLSetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lset");
     if (args.size() != 4)
     {
         output->OnError("ERR wrong number of arguments for 'lset' command");
-        return {false, EloqKey(), LSetCommand()};
+        return {false, std::string_view(), LSetCommand()};
     }
 
     int64_t index;
     if (!string2ll(args[2].data(), args[2].size(), index))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), LSetCommand()};
+        return {false, std::string_view(), LSetCommand()};
     }
 
     return {true, args[1], LSetCommand(index, args[3])};
 }
 
-std::tuple<bool, EloqKey, LRemCommand> ParseLRemCommand(
+std::tuple<bool, std::string_view, LRemCommand> ParseLRemCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lrem");
     if (args.size() != 4)
     {
         output->OnError("ERR wrong number of arguments for 'lrem' command");
-        return {false, EloqKey(), LRemCommand()};
+        return {false, std::string_view(), LRemCommand()};
     }
 
     int64_t count;
     if (!string2ll(args[2].data(), args[2].size(), count))
     {
         output->OnError("ERR count is not an integer or out of range");
-        return {false, EloqKey(), LRemCommand()};
+        return {false, std::string_view(), LRemCommand()};
     }
 
     return {true, args[1], LRemCommand(count, args[3])};
 }
 
-std::tuple<bool, EloqKey, LPushXCommand> ParseLPushXCommand(
+std::tuple<bool, std::string_view, LPushXCommand> ParseLPushXCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "lpushx");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'lpushx' command");
-        return {false, EloqKey(), LPushXCommand()};
+        return {false, std::string_view(), LPushXCommand()};
     }
 
     std::vector<EloqString> elements;
@@ -19484,14 +19548,14 @@ std::tuple<bool, EloqKey, LPushXCommand> ParseLPushXCommand(
     return {true, args[1], LPushXCommand(std::move(elements))};
 }
 
-std::tuple<bool, EloqKey, RPushXCommand> ParseRPushXCommand(
+std::tuple<bool, std::string_view, RPushXCommand> ParseRPushXCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "rpushx");
     if (args.size() < 3)
     {
         output->OnError("ERR wrong number of arguments for 'rpushx' command");
-        return {false, EloqKey(), RPushXCommand()};
+        return {false, std::string_view(), RPushXCommand()};
     }
 
     std::vector<EloqString> elements;
@@ -19704,6 +19768,7 @@ std::tuple<bool, ScanCommand> ParseKeysCommand(
 }
 
 std::tuple<bool, BLMoveCommand> ParseBLMoveCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi)
@@ -19768,14 +19833,15 @@ std::tuple<bool, BLMoveCommand> ParseBLMoveCommand(
                                        ? txservice::BlockOperation::NoBlock
                                        : txservice::BlockOperation::PopNoBlock;
     return {true,
-            BLMoveCommand(EloqKey(args[1]),
+            BLMoveCommand(EloqKey(ns_prefix, args[1]),
                           BlockLPopCommand(bo, s_left, 1),
-                          EloqKey(args[2]),
+                          EloqKey(ns_prefix, args[2]),
                           LMovePushCommand(d_left),
                           ts)};
 }
 
 std::tuple<bool, BLMPopCommand> ParseBLMPopCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi)
@@ -19857,15 +19923,20 @@ std::tuple<bool, BLMPopCommand> ParseBLMPopCommand(
 
     for (int64_t i = 0; i < num; i++)
     {
-        vct_key.emplace_back(args[i + 3]);
+        vct_key.emplace_back(ns_prefix, args[i + 3]);
         vct_cmd.emplace_back(bo, is_left, cnt);
     }
 
     return {true,
-            BLMPopCommand(std::move(vct_key), std::move(vct_cmd), ts, true)};
+            BLMPopCommand(std::move(vct_key),
+                          std::move(vct_cmd),
+                          ts,
+                          true,
+                          ns_prefix.size())};
 }
 
 std::tuple<bool, BLMPopCommand> ParseBLPopCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi)
@@ -19934,15 +20005,20 @@ std::tuple<bool, BLMPopCommand> ParseBLPopCommand(
 
     for (size_t i = 1; i < args.size() - 1; i++)
     {
-        vct_key.emplace_back(args[i]);
+        vct_key.emplace_back(ns_prefix, args[i]);
         vct_cmd.emplace_back(bo, true, 1);
     }
 
     return {true,
-            BLMPopCommand(std::move(vct_key), std::move(vct_cmd), ts, false)};
+            BLMPopCommand(std::move(vct_key),
+                          std::move(vct_cmd),
+                          ts,
+                          false,
+                          ns_prefix.size())};
 }
 
 std::tuple<bool, BLMPopCommand> ParseBRPopCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi)
@@ -19984,15 +20060,20 @@ std::tuple<bool, BLMPopCommand> ParseBRPopCommand(
 
     for (size_t i = 1; i < args.size() - 1; i++)
     {
-        vct_key.emplace_back(args[i]);
+        vct_key.emplace_back(ns_prefix, args[i]);
         vct_cmd.emplace_back(bo, false, 1);
     }
 
     return {true,
-            BLMPopCommand(std::move(vct_key), std::move(vct_cmd), ts, false)};
+            BLMPopCommand(std::move(vct_key),
+                          std::move(vct_cmd),
+                          ts,
+                          false,
+                          ns_prefix.size())};
 }
 
 std::tuple<bool, BLMoveCommand> ParseBRPopLPushCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi)
@@ -20027,34 +20108,34 @@ std::tuple<bool, BLMoveCommand> ParseBRPopLPushCommand(
                                        ? txservice::BlockOperation::NoBlock
                                        : txservice::BlockOperation::PopNoBlock;
     return {true,
-            BLMoveCommand(EloqKey(args[1]),
+            BLMoveCommand(EloqKey(ns_prefix, args[1]),
                           BlockLPopCommand(bo, false, 1),
-                          EloqKey(args[2]),
+                          EloqKey(ns_prefix, args[2]),
                           LMovePushCommand(true),
                           ts)};
 }
 
-std::tuple<bool, EloqKey, DumpCommand> ParseDumpCommand(
+std::tuple<bool, std::string_view, DumpCommand> ParseDumpCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "dump");
     if (args.size() != 2ul)
     {
         output->OnError("ERR wrong number of arguments for 'dump' command");
-        return {false, EloqKey(), DumpCommand()};
+        return {false, std::string_view(), DumpCommand()};
     }
 
-    return {true, EloqKey(args[1]), DumpCommand()};
+    return {true, args[1], DumpCommand()};
 }
 
-std::tuple<bool, EloqKey, RestoreCommand> ParseRestoreCommand(
+std::tuple<bool, std::string_view, RestoreCommand> ParseRestoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "restore");
     if (args.size() < 4)
     {
         output->OnError("ERR wrong number of arguments for 'restore' command");
-        return {false, EloqKey(), RestoreCommand()};
+        return {false, std::string_view(), RestoreCommand()};
     }
 
     int64_t ttl, lfu_freq = -1, lru_idle = -1, lru_clock = -1;
@@ -20077,12 +20158,12 @@ std::tuple<bool, EloqKey, RestoreCommand> ParseRestoreCommand(
             {
                 output->OnError(
                     redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-                return {false, EloqKey(), RestoreCommand()};
+                return {false, std::string_view(), RestoreCommand()};
             }
             if (lru_idle < 0)
             {
                 output->OnError("Invalid IDLETIME value, must be >= 0");
-                return {false, EloqKey(), RestoreCommand()};
+                return {false, std::string_view(), RestoreCommand()};
             }
             (void) lru_clock;  // Evicit option is not supported.
             j++;               // Consume additional arg.
@@ -20094,31 +20175,31 @@ std::tuple<bool, EloqKey, RestoreCommand> ParseRestoreCommand(
             {
                 output->OnError(
                     redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-                return {false, EloqKey(), RestoreCommand()};
+                return {false, std::string_view(), RestoreCommand()};
             }
             if (lfu_freq < 0 || lfu_freq > 255)
             {
                 output->OnError("Invalid FREQ value, must be >= 0 and <= 255");
-                return {false, EloqKey(), RestoreCommand()};
+                return {false, std::string_view(), RestoreCommand()};
             }
             j++;  // Consume additional arg.
         }
         else
         {
             output->OnError(redis_get_error_messages(RD_ERR_SYNTAX));
-            return {false, EloqKey(), RestoreCommand()};
+            return {false, std::string_view(), RestoreCommand()};
         }
     }
 
     if (!string2ll(args[2].data(), args[2].size(), ttl))
     {
         output->OnError(redis_get_error_messages(RD_ERR_DIGITAL_INVALID));
-        return {false, EloqKey(), RestoreCommand()};
+        return {false, std::string_view(), RestoreCommand()};
     }
     else if (ttl < 0)
     {
         output->OnError("Invalid TTL value, must be >= 0");
-        return {false, EloqKey(), RestoreCommand()};
+        return {false, std::string_view(), RestoreCommand()};
     }
 
     RestorePayloadFormat payload_format = RestorePayloadFormat::EloqKV;
@@ -20143,20 +20224,20 @@ std::tuple<bool, EloqKey, RestoreCommand> ParseRestoreCommand(
         if (replace)
         {
             output->OnError("DUMP payload version or checksum are wrong");
-            return {false, EloqKey(), RestoreCommand()};
+            return {false, std::string_view(), RestoreCommand()};
         }
 
         RestoreCommand cmd("", 0, expire_when, replace);
         cmd.payload_valid_ = false;
         cmd.payload_error_message_ =
             "DUMP payload version or checksum are wrong";
-        return {true, EloqKey(args[1]), std::move(cmd)};
+        return {true, args[1], std::move(cmd)};
     }
 
     if (payload_format == RestorePayloadFormat::EloqKV)
     {
         return {true,
-                EloqKey(args[1]),
+                args[1],
                 RestoreCommand(
                     args[3].data(), object_payload_size, expire_when, replace)};
     }
@@ -20169,17 +20250,17 @@ std::tuple<bool, EloqKey, RestoreCommand> ParseRestoreCommand(
         if (replace)
         {
             output->OnError("DUMP payload format is not supported");
-            return {false, EloqKey(), RestoreCommand()};
+            return {false, std::string_view(), RestoreCommand()};
         }
 
         RestoreCommand cmd("", 0, expire_when, replace);
         cmd.payload_valid_ = false;
         cmd.payload_error_message_ = "DUMP payload format is not supported";
-        return {true, EloqKey(args[1]), std::move(cmd)};
+        return {true, args[1], std::move(cmd)};
     }
 
     return {true,
-            EloqKey(args[1]),
+            args[1],
             RestoreCommand(std::move(converted_payload), expire_when, replace)};
 }
 
@@ -20248,19 +20329,20 @@ std::tuple<bool, RedisFaultInjectCommand> ParseFaultInjectCommand(
 }
 #endif
 
-std::tuple<bool, EloqKey, RedisMemoryUsageCommand> ParseMemoryUsageCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output)
+std::tuple<bool, std::string_view, RedisMemoryUsageCommand>
+ParseMemoryUsageCommand(const std::vector<std::string_view> &args,
+                        OutputHandler *output)
 {
     if (args.size() != 3)
     {
         output->OnError("wrong number of arguments for 'memory usage' command");
-        return {false, EloqKey(), RedisMemoryUsageCommand()};
+        return {false, std::string_view(), RedisMemoryUsageCommand()};
     }
 
-    return {true, EloqKey(args[2]), RedisMemoryUsageCommand(args[2].size())};
+    return {true, args[2], RedisMemoryUsageCommand(args[2].size())};
 }
 
-std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
+std::tuple<bool, std::string_view, ExpireCommand> ParseExpireCommand(
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool is_pexpire,
@@ -20269,7 +20351,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
     if (args.size() < 3 || args.size() > 5)
     {
         output->OnError("Wrong number of arguments for 'expire' command");
-        return {false, EloqKey(), ExpireCommand()};
+        return {false, std::string_view(), ExpireCommand()};
     }
 
     uint8_t flags = 0;
@@ -20280,7 +20362,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
         if (!EloqKV::string2ll(args[2].data(), args[2].size(), expire_ts_tmp))
         {
             output->OnError("not an integer");
-            return {false, EloqKey(), ExpireCommand()};
+            return {false, std::string_view(), ExpireCommand()};
         }
 
         if (!is_pexpire)
@@ -20288,7 +20370,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
             if (EloqKV::will_multiplication_overflow(expire_ts_tmp, 1000ll))
             {
                 output->OnError("ERR invalid expire time in 'pexpire' command");
-                return {false, EloqKey(), ExpireCommand()};
+                return {false, std::string_view(), ExpireCommand()};
             }
             expire_ts_tmp = expire_ts_tmp * 1000;
         }
@@ -20301,7 +20383,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
         if (!EloqKV::string2ll(args[2].data(), args[2].size(), expire_ts_tmp))
         {
             output->OnError("not an integer");
-            return {false, EloqKey(), ExpireCommand()};
+            return {false, std::string_view(), ExpireCommand()};
         }
 
         uint64_t current_ts = txservice::LocalCcShards::ClockTsInMillseconds();
@@ -20310,7 +20392,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
             if (EloqKV::will_multiplication_overflow(expire_ts_tmp, 1000ll))
             {
                 output->OnError("ERR invalid expire time in 'expire' command");
-                return {false, EloqKey(), ExpireCommand()};
+                return {false, std::string_view(), ExpireCommand()};
             }
             expire_ts_tmp = expire_ts_tmp * 1000;
         }
@@ -20322,7 +20404,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
             ss << "ERR invalid expire time in '"
                << (is_pexpire ? "pexpire" : "expire") << "' command";
             output->OnError(ss.str());
-            return {false, EloqKey(), ExpireCommand()};
+            return {false, std::string_view(), ExpireCommand()};
         }
 
         expire_ts =
@@ -20352,7 +20434,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
             std::stringstream ss;
             ss << "ERR Unsupported option " << args[3];
             output->OnError(ss.str());
-            return {false, EloqKey(), ExpireCommand()};
+            return {false, std::string_view(), ExpireCommand()};
         }
     }
 
@@ -20379,7 +20461,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
             std::stringstream ss;
             ss << "ERR Unsupported option " << args[4];
             output->OnError(ss.str());
-            return {false, EloqKey(), ExpireCommand()};
+            return {false, std::string_view(), ExpireCommand()};
         }
     }
 
@@ -20388,7 +20470,7 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
         std::stringstream ss;
         ss << "ERR GT and LT options at the same time are not compatible";
         output->OnError(ss.str());
-        return {false, EloqKey(), ExpireCommand()};
+        return {false, std::string_view(), ExpireCommand()};
     }
 
     if (((flags & EXPIRE_NX) && (flags & EXPIRE_GT)) ||
@@ -20399,13 +20481,13 @@ std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
         ss << "ERR NX and XX, GT or LT options at the same time are not "
               "compatible";
         output->OnError(ss.str());
-        return {false, EloqKey(), ExpireCommand()};
+        return {false, std::string_view(), ExpireCommand()};
     }
 
-    return {true, EloqKey(args[1]), ExpireCommand(expire_ts, flags)};
+    return {true, args[1], ExpireCommand(expire_ts, flags)};
 }
 
-std::tuple<bool, EloqKey, TTLCommand> ParseTTLCommand(
+std::tuple<bool, std::string_view, TTLCommand> ParseTTLCommand(
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool is_pttl,
@@ -20424,33 +20506,32 @@ std::tuple<bool, EloqKey, TTLCommand> ParseTTLCommand(
     {
         output->OnError("wrong number of arguments for 'ttl' command");
         return {false,
-                EloqKey(),
+                std::string_view(),
                 TTLCommand(is_pttl, is_expire_time, is_pexpire_time)};
     }
-    return {true,
-            EloqKey(args[1]),
-            TTLCommand(is_pttl, is_expire_time, is_pexpire_time)};
+    return {
+        true, args[1], TTLCommand(is_pttl, is_expire_time, is_pexpire_time)};
 }
 
-std::tuple<bool, EloqKey, PersistCommand> ParsePersistCommand(
+std::tuple<bool, std::string_view, PersistCommand> ParsePersistCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     assert(args[0] == "persist" || args[0] == "PERSIST");
     if (args.size() != 2)
     {
         output->OnError("wrong number of arguments for 'persist' command");
-        return {false, EloqKey(), PersistCommand()};
+        return {false, std::string_view(), PersistCommand()};
     }
-    return {true, EloqKey(args[1]), PersistCommand()};
+    return {true, args[1], PersistCommand()};
 }
 
-std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
+std::tuple<bool, std::string_view, GetExCommand> ParseGetExCommand(
     const std::vector<std::string_view> &args, OutputHandler *output)
 {
     if (args.size() < 2 || args.size() > 4)
     {
         output->OnError("Wrong number of arguments for 'getex' command");
-        return {false, EloqKey(), GetExCommand()};
+        return {false, std::string_view(), GetExCommand()};
     }
 
     uint64_t expire_ts = UINT64_MAX;
@@ -20461,7 +20542,7 @@ std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
 
     if (args.size() == 2)
     {
-        return {true, EloqKey(args[1]), GetExCommand(expire_ts, is_persist)};
+        return {true, args[1], GetExCommand(expire_ts, is_persist)};
     }
     else if (args.size() == 3 && (args[2] == "persist" || args[2] == "PERSIST"))
     {
@@ -20497,7 +20578,7 @@ std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
             std::stringstream ss;
             ss << "wrong argument of " << args[2] << " for 'getex' command";
             output->OnError(ss.str());
-            return {false, EloqKey(), GetExCommand()};
+            return {false, std::string_view(), GetExCommand()};
         }
 
         if (!EloqKV::string2ll(args[3].data(), args[3].size(), expire_ts_tmp))
@@ -20505,7 +20586,7 @@ std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
             std::stringstream ss;
             ss << "ERR invalid expire time in 'getex' command";
             output->OnError(ss.str());
-            return {false, EloqKey(), GetExCommand()};
+            return {false, std::string_view(), GetExCommand()};
         }
     }
     else
@@ -20513,7 +20594,7 @@ std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
         std::stringstream ss;
         ss << "wrong argument of " << args[2] << " for 'getex' command";
         output->OnError(ss.str());
-        return {false, EloqKey(), GetExCommand()};
+        return {false, std::string_view(), GetExCommand()};
     }
 
     if (!is_persist)
@@ -20523,7 +20604,7 @@ std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
             if (EloqKV::will_multiplication_overflow(expire_ts_tmp, 1000ll))
             {
                 output->OnError("ERR invalid expire time in 'getex' command");
-                return {false, EloqKey(), GetExCommand()};
+                return {false, std::string_view(), GetExCommand()};
             }
             expire_ts_tmp = expire_ts_tmp * 1000;
         }
@@ -20540,7 +20621,7 @@ std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
                                                expire_ts_tmp))
             {
                 output->OnError("ERR invalid expire time in 'getex' command");
-                return {false, EloqKey(), GetExCommand()};
+                return {false, std::string_view(), GetExCommand()};
             }
             expire_ts = (current_ts + expire_ts_tmp) < 0
                             ? 0
@@ -20548,7 +20629,7 @@ std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
         }
     }
 
-    return {true, EloqKey(args[1]), GetExCommand(expire_ts, is_persist)};
+    return {true, args[1], GetExCommand(expire_ts, is_persist)};
 }
 
 std::tuple<bool, TimeCommand> ParseTimeCommand(

@@ -395,7 +395,6 @@ SET(RESELOQ_RESOURCES
     src/namespace/token.cpp
     src/namespace/storage.cpp
     src/namespace/gc.cpp
-    src/namespace/context.cpp
     src/b255.cpp
     src/redis_service.cpp
     src/redis_command.cpp

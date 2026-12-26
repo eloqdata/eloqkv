@@ -1049,7 +1049,7 @@ struct ClusterKeySlotCommand : public ClusterCommand
 {
     ClusterKeySlotCommand() = default;
     explicit ClusterKeySlotCommand(std::string_view key_str)
-        : key_(key_str), result_(-1)
+        : key_(EloqKey::Raw(key_str)), result_(-1)
     {
     }
 
@@ -2248,7 +2248,8 @@ struct LMPopCommand : RedisMultiObjectCommand
     LMPopCommand() = default;
     LMPopCommand(std::vector<EloqKey> &&keys,
                  bool from_left,
-                 int64_t count = 1);
+                 int64_t count,
+                 size_t ns_prefix_size);
 
     LMPopCommand(const LMPopCommand &rhs) = default;
     LMPopCommand(LMPopCommand &&rhs) = default;
@@ -2271,6 +2272,7 @@ struct LMPopCommand : RedisMultiObjectCommand
     }
 
     std::vector<EloqKey> keys_{};
+    size_t ns_prefix_size_{0};  ///< What to cut off a key in the reply.
     std::unique_ptr<ListCommand> pop_cmd_;
     // int64_t count_{0};
 
@@ -2993,7 +2995,8 @@ public:
     BLMPopCommand(std::vector<EloqKey> &&v_key,
                   std::vector<BlockLPopCommand> &&v_cmd,
                   uint64_t ts_expired,
-                  bool is_mpop);
+                  bool is_mpop,
+                  size_t ns_prefix_size);
     void OutputResult(OutputHandler *reply) const override;
 
     bool HandleMiddleResult() override;
@@ -3056,6 +3059,7 @@ public:
     int pos_cmd_{-1};            // The position of command that pop elements
     bool has_forwarded_{false};  // Called ForwardResult or not
     bool is_mpop_{false};
+    size_t ns_prefix_size_{0};  ///< What to cut off a key in the reply.
 };
 
 struct IntOpCommand : public RedisCommand
@@ -4242,8 +4246,12 @@ struct ZMPopCommand : public RedisMultiObjectCommand
 {
 public:
     ZMPopCommand() = default;
-    ZMPopCommand(std::vector<EloqKey> &&keys, std::vector<ZPopCommand> &&cmds)
-        : keys_(std::move(keys)), cmds_(std::move(cmds))
+    ZMPopCommand(std::vector<EloqKey> &&keys,
+                 std::vector<ZPopCommand> &&cmds,
+                 size_t ns_prefix_size)
+        : keys_(std::move(keys)),
+          cmds_(std::move(cmds)),
+          ns_prefix_size_(ns_prefix_size)
     {
         assert(keys_.size() == cmds_.size());
         vct_key_ptrs_.reserve(keys_.size());
@@ -4275,11 +4283,13 @@ public:
                 reply->OnArrayStart(2);
                 if (found_before_last_)
                 {
-                    reply->OnString(keys_[curr_step_].KVSerialize());
+                    reply->OnString(
+                        keys_[curr_step_].StringView().substr(ns_prefix_size_));
                 }
                 else
                 {
-                    reply->OnString(keys_[keys_.size() - 1].KVSerialize());
+                    reply->OnString(
+                        keys_.back().StringView().substr(ns_prefix_size_));
                 }
                 reply->OnArrayStart(vct_res.size() / 2);
                 for (size_t i = 0; i < vct_res.size() / 2; ++i)
@@ -4327,6 +4337,7 @@ public:
     std::vector<EloqKey> keys_;
     bool found_before_last_{false};  // true when selected key is not last
     std::vector<ZPopCommand> cmds_;
+    size_t ns_prefix_size_{0};  ///< What to cut off a key in the reply.
 };
 
 struct ZDiffCommand : public RedisMultiObjectCommand
@@ -4364,10 +4375,10 @@ public:
     ZDiffStoreCommand() = default;
     ZDiffStoreCommand(std::vector<EloqKey> &&keys,
                       std::vector<ZRangeCommand> &&cmds,
-                      const std::string_view &key)
+                      EloqKey &&key)
         : keys_(std::move(keys)),
           cmds_(std::move(cmds)),
-          key_store_(std::make_unique<EloqKey>(key)),
+          key_store_(std::make_unique<EloqKey>(std::move(key))),
           cmd_store_(std::make_unique<ZAddCommand>())
     {
         cmd_store_->is_in_the_middle_stage_ = true;
@@ -5751,14 +5762,14 @@ struct ZRangeStoreCommand : public RedisMultiObjectCommand
 {
 public:
     ZRangeStoreCommand() = default;
-    ZRangeStoreCommand(const std::string_view &key_search,
+    ZRangeStoreCommand(EloqKey &&key_search,
                        ZRangeConstraint &constraint,
                        ZRangeSpec &&spec,
-                       const std::string_view &key)
-        : key_search_(std::make_unique<EloqKey>(key_search)),
+                       EloqKey &&key)
+        : key_search_(std::make_unique<EloqKey>(std::move(key_search))),
           cmd_search_(
               std::make_unique<ZRangeCommand>(constraint, std::move(spec))),
-          key_store_(std::make_unique<EloqKey>(key)),
+          key_store_(std::make_unique<EloqKey>(std::move(key))),
           cmd_store_(std::make_unique<ZAddCommand>())
 
     {
@@ -5793,10 +5804,10 @@ public:
     SDiffStoreCommand() = default;
     SDiffStoreCommand(std::vector<EloqKey> &&keys,
                       std::vector<SMembersCommand> &&cmds,
-                      const std::string_view &key)
+                      EloqKey &&key)
         : keys_(std::move(keys)),
           cmds_(std::move(cmds)),
-          key_store_(std::make_unique<EloqKey>(key)),
+          key_store_(std::make_unique<EloqKey>(std::move(key))),
           cmd_store_(std::make_unique<SAddCommand>(
               std::vector<EloqString>(), true, true))
     {
@@ -5897,10 +5908,10 @@ public:
     SInterStoreCommand() = default;
     SInterStoreCommand(std::vector<EloqKey> &&keys,
                        std::vector<SMembersCommand> &&cmds,
-                       const std::string_view &key)
+                       EloqKey &&key)
         : keys_(std::move(keys)),
           cmds_(std::move(cmds)),
-          key_store_(std::make_unique<EloqKey>(key)),
+          key_store_(std::make_unique<EloqKey>(std::move(key))),
           cmd_store_(std::make_unique<SAddCommand>(
               std::vector<EloqString>(), true, true))
     {
@@ -6052,13 +6063,13 @@ struct LMoveCommand : public RedisMultiObjectCommand
 {
 public:
     LMoveCommand() = default;
-    LMoveCommand(std::string_view key_src,
+    LMoveCommand(EloqKey &&key_src,
                  bool is_left_for_src,
-                 std::string_view key_dst,
+                 EloqKey &&key_dst,
                  bool is_left_for_dst)
-        : key_src_(std::make_unique<EloqKey>(key_src)),
+        : key_src_(std::make_unique<EloqKey>(std::move(key_src))),
           cmd_src_(std::make_unique<LMovePopCommand>(is_left_for_src)),
-          key_dst_(std::make_unique<EloqKey>(key_dst)),
+          key_dst_(std::make_unique<EloqKey>(std::move(key_dst))),
           cmd_dst_(std::make_unique<LMovePushCommand>(is_left_for_dst))
     {
         vct_key_ptrs_.resize(2);
@@ -6094,8 +6105,8 @@ struct RPopLPushCommand : public LMoveCommand
 {
 public:
     RPopLPushCommand() = default;
-    RPopLPushCommand(std::string_view key_src, std::string_view key_dst)
-        : LMoveCommand(key_src, false, key_dst, true)
+    RPopLPushCommand(EloqKey &&key_src, EloqKey &&key_dst)
+        : LMoveCommand(std::move(key_src), false, std::move(key_dst), true)
     {
     }
 };
@@ -6253,12 +6264,12 @@ public:
                                 std::vector<SZScanCommand> &&cmds,
                                 AggregateType aggregate_type,
                                 std::vector<double> weights,
-                                const std::string_view &key_store)
+                                EloqKey &&key_store)
         : aggregate_type_(aggregate_type),
           weights_(std::move(weights)),
           keys_(std::move(keys)),
           cmds_(std::move(cmds)),
-          key_store_(std::make_unique<EloqKey>(key_store)),
+          key_store_(std::make_unique<EloqKey>(std::move(key_store))),
           cmd_store_(std::make_unique<ZAddCommand>())
     {
         cmd_store_->is_in_the_middle_stage_ = true;
@@ -6382,12 +6393,12 @@ public:
                        std::vector<SZScanCommand> &&cmds,
                        AggregateType aggregate_type,
                        std::vector<double> &&weights,
-                       const std::string_view &key_store)
+                       EloqKey &&key_store)
         : keys_(std::move(keys)),
           cmds_(std::move(cmds)),
           aggregate_type_(aggregate_type),
           weights_(weights),
-          key_store_(std::make_unique<EloqKey>(key_store)),
+          key_store_(std::make_unique<EloqKey>(std::move(key_store))),
           cmd_store_(std::make_unique<ZAddCommand>())
     {
         cmd_store_->is_in_the_middle_stage_ = true;
@@ -6521,10 +6532,10 @@ public:
     SUnionStoreCommand() = default;
     SUnionStoreCommand(std::vector<EloqKey> &&keys,
                        std::vector<SMembersCommand> &&cmds,
-                       const std::string_view &key)
+                       EloqKey &&key)
         : keys_(std::move(keys)),
           cmds_(std::move(cmds)),
-          key_store_(std::make_unique<EloqKey>(key)),
+          key_store_(std::make_unique<EloqKey>(std::move(key))),
           cmd_store_(std::make_unique<SAddCommand>(
               std::vector<EloqString>(), true, true))
     {
@@ -6831,7 +6842,7 @@ struct SortCommand
                      txservice::TransactionExecution *txm,
                      OutputHandler *error,
                      const txservice::TableName *table_name,
-                     const std::string_view &key,
+                     const EloqKey &eloq_key,
                      RedisObjectType &obj_type,
                      std::vector<std::string> &values);
 
@@ -6839,6 +6850,7 @@ struct SortCommand
                          txservice::TransactionExecution *txm,
                          OutputHandler *error,
                          const txservice::TableName *table_name,
+                         std::string_view ns_prefix,
                          const Pattern &pattern,
                          const std::vector<AccessKey> &access_keys,
                          std::vector<std::optional<std::string>> &values);
@@ -6847,7 +6859,7 @@ struct SortCommand
                       txservice::TransactionExecution *txm,
                       OutputHandler *error,
                       const txservice::TableName *table_name,
-                      const std::string_view &key,
+                      const EloqKey &eloq_key,
                       std::vector<EloqString> values);
 
     static void PrepareStringSortObjects(const std::vector<std::string> &ids,
@@ -8018,327 +8030,382 @@ std::tuple<bool, PublishCommand> ParsePublishCommand(
 std::tuple<bool, ReadOnlyCommand> ParseReadOnlyCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, GetCommand> ParseGetCommand(
+std::tuple<bool, std::string_view, GetCommand> ParseGetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SetCommand> ParseSetCommand(
+std::tuple<bool, std::string_view, SetCommand> ParseSetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, GetDelCommand> ParseGetDelCommand(
+std::tuple<bool, std::string_view, GetDelCommand> ParseGetDelCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, StrLenCommand> ParseStrLenCommand(
+std::tuple<bool, std::string_view, StrLenCommand> ParseStrLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, GetBitCommand> ParseGetBitCommand(
+std::tuple<bool, std::string_view, GetBitCommand> ParseGetBitCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, GetRangeCommand> ParseGetRangeCommand(
+std::tuple<bool, std::string_view, GetRangeCommand> ParseGetRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, BitCountCommand> ParseBitCountCommand(
+std::tuple<bool, std::string_view, BitCountCommand> ParseBitCountCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, FloatOpCommand> ParseIncrByFloatCommand(
+std::tuple<bool, std::string_view, FloatOpCommand> ParseIncrByFloatCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SetBitCommand> ParseSetBitCommand(
+std::tuple<bool, std::string_view, SetBitCommand> ParseSetBitCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SetRangeCommand> ParseSetRangeCommand(
+std::tuple<bool, std::string_view, SetRangeCommand> ParseSetRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, AppendCommand> ParseAppendCommand(
+std::tuple<bool, std::string_view, AppendCommand> ParseAppendCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldCommand(
+std::tuple<bool, std::string_view, BitFieldCommand> ParseBitFieldCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, BitFieldCommand> ParseBitFieldRoCommand(
+std::tuple<bool, std::string_view, BitFieldCommand> ParseBitFieldRoCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, BitPosCommand> ParseBitPosCommand(
+std::tuple<bool, std::string_view, BitPosCommand> ParseBitPosCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, BitOpCommand> ParseBitOpCommand(
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
+
+std::tuple<bool, std::string_view, GetRangeCommand> ParseSubStrCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, GetRangeCommand> ParseSubStrCommand(
+std::tuple<bool, std::string_view, LRangeCommand> ParseLRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LRangeCommand> ParseLRangeCommand(
+std::tuple<bool, std::string_view, RPushCommand> ParseRPushCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, RPushCommand> ParseRPushCommand(
+std::tuple<bool, std::string_view, HSetCommand> ParseHSetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HSetCommand> ParseHSetCommand(
+std::tuple<bool, std::string_view, HGetCommand> ParseHGetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HGetCommand> ParseHGetCommand(
+std::tuple<bool, std::string_view, LPushCommand> ParseLPushCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LPushCommand> ParseLPushCommand(
+std::tuple<bool, std::string_view, LPopCommand> ParseLPopCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LPopCommand> ParseLPopCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
-
-std::tuple<bool, EloqKey, RPopCommand> ParseRPopCommand(
+std::tuple<bool, std::string_view, RPopCommand> ParseRPopCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, LMPopCommand> ParseLMPopCommand(
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
+
+std::tuple<bool, std::string_view, IntOpCommand> ParseIncrCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseIncrCommand(
+std::tuple<bool, std::string_view, IntOpCommand> ParseDecrCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseDecrCommand(
+std::tuple<bool, std::string_view, IntOpCommand> ParseIncrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseIncrByCommand(
+std::tuple<bool, std::string_view, IntOpCommand> ParseDecrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, IntOpCommand> ParseDecrByCommand(
+std::tuple<bool, std::string_view, ZAddCommand> ParseZAddCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZAddCommand> ParseZAddCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeCommand(
+std::tuple<bool, std::string_view, ZCountCommand> ParseZCountCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZCountCommand> ParseZCountCommand(
+std::tuple<bool, std::string_view, ZCardCommand> ParseZCardCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZCardCommand> ParseZCardCommand(
+std::tuple<bool, std::string_view, ZRemCommand> ParseZRemCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRemCommand> ParseZRemCommand(
+std::tuple<bool, std::string_view, ZScoreCommand> ParseZScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZScoreCommand> ParseZScoreCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeByScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByScoreCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeByLexCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByLexCommand(
+std::tuple<bool, std::string_view, ZRemRangeCommand> ParseZRemRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRemRangeCommand> ParseZRemRangeCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRangeByRankCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRangeByRankCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRevRangeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRevRangeByScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByScoreCommand(
+std::tuple<bool, std::string_view, ZRangeCommand> ParseZRevRangeByLexCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRangeCommand> ParseZRevRangeByLexCommand(
+std::tuple<bool, std::string_view, ZPopCommand> ParseZPopMinCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZPopCommand> ParseZPopMinCommand(
+std::tuple<bool, std::string_view, ZPopCommand> ParseZPopMaxCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZPopCommand> ParseZPopMaxCommand(
+std::tuple<bool, std::string_view, ZLexCountCommand> ParseZLexCountCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZLexCountCommand> ParseZLexCountCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
-
-std::tuple<bool, EloqKey, ZScanCommand> ParseZScanCommand(
+std::tuple<bool, std::string_view, ZScanCommand> ParseZScanCommand(
     RedisConnectionContext *ctx,
     const std::vector<std::string_view> &args,
     OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRandMemberCommand> ParseZRandMemberCommand(
+std::tuple<bool, std::string_view, ZRandMemberCommand> ParseZRandMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRankCommand> ParseZRankCommand(
+std::tuple<bool, std::string_view, ZRankCommand> ParseZRankCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZRankCommand> ParseZRevRankCommand(
+std::tuple<bool, std::string_view, ZRankCommand> ParseZRevRankCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZMScoreCommand> ParseZMScoreCommand(
+std::tuple<bool, std::string_view, ZMScoreCommand> ParseZMScoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::pair<bool, ZMPopCommand> ParseZMPopCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
-std::tuple<bool, EloqKey, TypeCommand> ParseTypeCommand(
+std::tuple<bool, std::string_view, TypeCommand> ParseTypeCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, ZUnionCommand> ParseZUnionCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, ZUnionStoreCommand> ParseZUnionStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, ZDiffCommand> ParseZDiffCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, ZDiffStoreCommand> ParseZDiffStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, ZRangeStoreCommand> ParseZRangeStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
-std::tuple<bool, EloqKey, ZAddCommand> ParseZIncrByCommand(
+std::tuple<bool, std::string_view, ZAddCommand> ParseZIncrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, ZInterCommand> ParseZInterCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, ZInterCardCommand> ParseZInterCardCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, ZInterStoreCommand> ParseZInterStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::pair<bool, MDelCommand> ParseDelCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::pair<bool, MExistsCommand> ParseExistsCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::pair<bool, MSetCommand> ParseMSetCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::pair<bool, MSetNxCommand> ParseMSetNxCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::pair<bool, MGetCommand> ParseMGetCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::pair<bool, MWatchCommand> ParseWatchCommand(
-    const std::vector<std::string> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string> &args,
+    OutputHandler *output);
 
-std::tuple<bool, EloqKey, HDelCommand> ParseHDelCommand(
+std::tuple<bool, std::string_view, HDelCommand> ParseHDelCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HExistsCommand> ParseHExistsCommand(
+std::tuple<bool, std::string_view, HExistsCommand> ParseHExistsCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HGetAllCommand> ParseHGetAllCommand(
+std::tuple<bool, std::string_view, HGetAllCommand> ParseHGetAllCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HIncrByCommand> ParseHIncrByCommand(
+std::tuple<bool, std::string_view, HIncrByCommand> ParseHIncrByCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HIncrByFloatCommand> ParseHIncrByFloatCommand(
+std::tuple<bool, std::string_view, HIncrByFloatCommand>
+ParseHIncrByFloatCommand(const std::vector<std::string_view> &args,
+                         OutputHandler *output);
+
+std::tuple<bool, std::string_view, HMGetCommand> ParseHMGetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HMGetCommand> ParseHMGetCommand(
+std::tuple<bool, std::string_view, HKeysCommand> ParseHKeysCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HKeysCommand> ParseHKeysCommand(
+std::tuple<bool, std::string_view, HValsCommand> ParseHValsCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HValsCommand> ParseHValsCommand(
+std::tuple<bool, std::string_view, HSetNxCommand> ParseHSetNxCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HSetNxCommand> ParseHSetNxCommand(
+std::tuple<bool, std::string_view, HRandFieldCommand> ParseHRandFieldCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HRandFieldCommand> ParseHRandFieldCommand(
+std::tuple<bool, std::string_view, HScanCommand> ParseHScanCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HScanCommand> ParseHScanCommand(
+std::tuple<bool, std::string_view, HLenCommand> ParseHLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HLenCommand> ParseHLenCommand(
+std::tuple<bool, std::string_view, HStrLenCommand> ParseHStrLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, HStrLenCommand> ParseHStrLenCommand(
+std::tuple<bool, std::string_view, LLenCommand> ParseLLenCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LLenCommand> ParseLLenCommand(
+std::tuple<bool, std::string_view, LTrimCommand> ParseLTrimCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LTrimCommand> ParseLTrimCommand(
+std::tuple<bool, std::string_view, LIndexCommand> ParseLIndexCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LIndexCommand> ParseLIndexCommand(
+std::tuple<bool, std::string_view, LInsertCommand> ParseLInsertCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LInsertCommand> ParseLInsertCommand(
+std::tuple<bool, std::string_view, LPosCommand> ParseLPosCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LPosCommand> ParseLPosCommand(
+std::tuple<bool, std::string_view, LSetCommand> ParseLSetCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LSetCommand> ParseLSetCommand(
+std::tuple<bool, std::string_view, LRemCommand> ParseLRemCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LRemCommand> ParseLRemCommand(
+std::tuple<bool, std::string_view, LPushXCommand> ParseLPushXCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, LPushXCommand> ParseLPushXCommand(
+std::tuple<bool, std::string_view, RPushXCommand> ParseRPushXCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, RPushXCommand> ParseRPushXCommand(
+std::tuple<bool, std::string_view, SAddCommand> ParseSAddCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SAddCommand> ParseSAddCommand(
+std::tuple<bool, std::string_view, SMembersCommand> ParseSMembersCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SMembersCommand> ParseSMembersCommand(
+std::tuple<bool, std::string_view, SCardCommand> ParseSCardCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SCardCommand> ParseSCardCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
-
-std::tuple<bool, EloqKey, SRemCommand> ParseSRemCommand(
+std::tuple<bool, std::string_view, SRemCommand> ParseSRemCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, SDiffCommand> ParseSDiffCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, SDiffStoreCommand> ParseSDiffStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, SInterCommand> ParseSInterCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, SInterStoreCommand> ParseSInterStoreCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, SInterCardCommand> ParseSInterCardCommand(
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
+
+std::tuple<bool, std::string_view, SIsMemberCommand> ParseSIsMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SIsMemberCommand> ParseSIsMemberCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
-
-std::tuple<bool, EloqKey, SMIsMemberCommand> ParseSMIsMemberCommand(
+std::tuple<bool, std::string_view, SMIsMemberCommand> ParseSMIsMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, SMoveCommand> ParseSMoveCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, LMoveCommand> ParseLMoveCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, RPopLPushCommand> ParseRPopLPushCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, SUnionCommand> ParseSUnionCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
 
 std::tuple<bool, SUnionStoreCommand> ParseSUnionStoreCommand(
+    std::string_view ns_prefix,
+    const std::vector<std::string_view> &args,
+    OutputHandler *output);
+
+std::tuple<bool, std::string_view, SRandMemberCommand> ParseSRandMemberCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SRandMemberCommand> ParseSRandMemberCommand(
+std::tuple<bool, std::string_view, SPopCommand> ParseSPopCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, SPopCommand> ParseSPopCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
-
-std::tuple<bool, EloqKey, SScanCommand> ParseSScanCommand(
+std::tuple<bool, std::string_view, SScanCommand> ParseSScanCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, SortCommand> ParseSortCommand(
@@ -8353,34 +8420,39 @@ std::tuple<bool, ScanCommand> ParseKeysCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, BLMoveCommand> ParseBLMoveCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi = false);
 
 std::tuple<bool, BLMPopCommand> ParseBLMPopCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi = false);
 
 std::tuple<bool, BLMPopCommand> ParseBLPopCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi = false);
 
 std::tuple<bool, BLMPopCommand> ParseBRPopCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi = false);
 
 std::tuple<bool, BLMoveCommand> ParseBRPopLPushCommand(
+    std::string_view ns_prefix,
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool multi = false);
 
-std::tuple<bool, EloqKey, DumpCommand> ParseDumpCommand(
+std::tuple<bool, std::string_view, DumpCommand> ParseDumpCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, RestoreCommand> ParseRestoreCommand(
+std::tuple<bool, std::string_view, RestoreCommand> ParseRestoreCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 bool ParseFlushDBCommand(const std::vector<std::string_view> &args,
                          OutputHandler *output);
@@ -8391,26 +8463,27 @@ std::tuple<bool, RedisFaultInjectCommand> ParseFaultInjectCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 #endif
 
-std::tuple<bool, EloqKey, RedisMemoryUsageCommand> ParseMemoryUsageCommand(
-    const std::vector<std::string_view> &args, OutputHandler *output);
+std::tuple<bool, std::string_view, RedisMemoryUsageCommand>
+ParseMemoryUsageCommand(const std::vector<std::string_view> &args,
+                        OutputHandler *output);
 
-std::tuple<bool, EloqKey, ExpireCommand> ParseExpireCommand(
+std::tuple<bool, std::string_view, ExpireCommand> ParseExpireCommand(
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool is_pexpire,
     bool is_expireat);
 
-std::tuple<bool, EloqKey, TTLCommand> ParseTTLCommand(
+std::tuple<bool, std::string_view, TTLCommand> ParseTTLCommand(
     const std::vector<std::string_view> &args,
     OutputHandler *output,
     bool is_pttl,
     bool is_expire_time,
     bool is_pexpire_time);
 
-std::tuple<bool, EloqKey, PersistCommand> ParsePersistCommand(
+std::tuple<bool, std::string_view, PersistCommand> ParsePersistCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
-std::tuple<bool, EloqKey, GetExCommand> ParseGetExCommand(
+std::tuple<bool, std::string_view, GetExCommand> ParseGetExCommand(
     const std::vector<std::string_view> &args, OutputHandler *output);
 
 std::tuple<bool, TimeCommand> ParseTimeCommand(

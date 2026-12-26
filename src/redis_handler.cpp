@@ -1283,7 +1283,7 @@ brpc::RedisCommandHandlerResult BitOpCommandHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseBitOpCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseBitOpCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -1602,7 +1602,7 @@ brpc::RedisCommandHandlerResult LMPopHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseLMPopCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseLMPopCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -1887,7 +1887,8 @@ bool MultiTransactionHandler::WatchKeys(
 
     RedisReplier reply(output);
 
-    auto [success, watch_cmd] = ParseWatchCommand(raw_cmd_arg, &reply);
+    auto [success, watch_cmd] =
+        ParseWatchCommand(ctx->ns_id, raw_cmd_arg, &reply);
     if (!success)
     {
         return false;
@@ -1901,12 +1902,8 @@ bool MultiTransactionHandler::WatchKeys(
                                    redis_impl_->txn_protocol_);
     }
 
-    MultiObjectCommandTxRequest tx_req(redis_impl_->RedisTableName(ctx->db_id),
-                                       &watch_cmd,
-                                       false,
-                                       true,
-                                       txm_,
-                                       true);
+    MultiObjectCommandTxRequest tx_req(
+        redis_impl_->RedisTableName(ctx), &watch_cmd, false, true, txm_, true);
 
     success =
         redis_impl_->ExecuteMultiObjTxRequest(txm_, &tx_req, nullptr, &reply);
@@ -2260,7 +2257,7 @@ brpc::RedisCommandHandlerResult DelHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseDelCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseDelCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -2350,7 +2347,8 @@ brpc::RedisCommandHandlerResult ZRangeStoreHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZRangeStoreCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseZRangeStoreCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -2470,7 +2468,7 @@ brpc::RedisCommandHandlerResult ZMPopHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZMPopCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseZMPopCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -2869,8 +2867,8 @@ brpc::RedisCommandHandlerResult ZScanHandler::Run(
             in_tx ? ctx->txm : redis_impl_->NewTxm(iso_level_, cc_protocol_);
         redis_impl_->ExecuteCommand(ctx,
                                     txm,
-                                    redis_impl_->RedisTableName(ctx->db_id),
-                                    key,
+                                    redis_impl_->RedisTableName(ctx),
+                                    EloqKey(ctx->ns_id, key),
                                     &cmd,
                                     &reply,
                                     in_tx ? false : auto_commit_);
@@ -2890,7 +2888,7 @@ brpc::RedisCommandHandlerResult ZUnionHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZUnionCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseZUnionCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -2921,7 +2919,8 @@ brpc::RedisCommandHandlerResult ZUnionStoreHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZUnionStoreCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseZUnionStoreCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -2952,7 +2951,7 @@ brpc::RedisCommandHandlerResult ZInterHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZInterCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseZInterCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -2983,7 +2982,8 @@ brpc::RedisCommandHandlerResult ZInterCardHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZInterCardCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseZInterCardCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -3014,7 +3014,8 @@ brpc::RedisCommandHandlerResult ZInterStoreHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZInterStoreCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseZInterStoreCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -3135,7 +3136,7 @@ brpc::RedisCommandHandlerResult ZDiffHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZDiffCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseZDiffCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -3166,7 +3167,8 @@ brpc::RedisCommandHandlerResult ZDiffStoreHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseZDiffStoreCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseZDiffStoreCommand(ctx->ns_id, cmd_arg_list, &reply);
 
     if (success)
     {
@@ -3227,7 +3229,7 @@ brpc::RedisCommandHandlerResult MSetHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseMSetCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseMSetCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -3257,7 +3259,7 @@ brpc::RedisCommandHandlerResult MSetNxHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseMSetNxCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseMSetNxCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -3287,7 +3289,7 @@ brpc::RedisCommandHandlerResult MGetHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseMGetCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseMGetCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -3887,7 +3889,7 @@ brpc::RedisCommandHandlerResult LMoveHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseLMoveCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseLMoveCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -3917,7 +3919,8 @@ brpc::RedisCommandHandlerResult RPopLPushHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseRPopLPushCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseRPopLPushCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4037,7 +4040,7 @@ brpc::RedisCommandHandlerResult BLMoveHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, mcmd] = ParseBLMoveCommand(cmd_arg_list, &reply);
+    auto [success, mcmd] = ParseBLMoveCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4065,7 +4068,7 @@ brpc::RedisCommandHandlerResult BLMPopHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, mcmd] = ParseBLMPopCommand(cmd_arg_list, &reply);
+    auto [success, mcmd] = ParseBLMPopCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4093,7 +4096,7 @@ brpc::RedisCommandHandlerResult BLPopHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, mcmd] = ParseBLPopCommand(cmd_arg_list, &reply);
+    auto [success, mcmd] = ParseBLPopCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4121,7 +4124,7 @@ brpc::RedisCommandHandlerResult BRPopHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, mcmd] = ParseBRPopCommand(cmd_arg_list, &reply);
+    auto [success, mcmd] = ParseBRPopCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4149,7 +4152,8 @@ brpc::RedisCommandHandlerResult BRPopLPushHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, mcmd] = ParseBRPopLPushCommand(cmd_arg_list, &reply);
+    auto [success, mcmd] =
+        ParseBRPopLPushCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4291,7 +4295,7 @@ brpc::RedisCommandHandlerResult SDiffHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseSDiffCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseSDiffCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4321,7 +4325,8 @@ brpc::RedisCommandHandlerResult SDiffStoreHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseSDiffStoreCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseSDiffStoreCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4351,7 +4356,7 @@ brpc::RedisCommandHandlerResult SInterHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseSInterCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseSInterCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4381,7 +4386,8 @@ brpc::RedisCommandHandlerResult SInterStoreHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseSInterStoreCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseSInterStoreCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4411,7 +4417,8 @@ brpc::RedisCommandHandlerResult SInterCardHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseSInterCardCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseSInterCardCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4501,7 +4508,7 @@ brpc::RedisCommandHandlerResult SMoveHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseSMoveCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseSMoveCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4531,7 +4538,7 @@ brpc::RedisCommandHandlerResult SUnionHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [succeess, cmd] = ParseSUnionCommand(cmd_arg_list, &reply);
+    auto [succeess, cmd] = ParseSUnionCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (succeess)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4561,7 +4568,8 @@ brpc::RedisCommandHandlerResult SUnionStoreHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseSUnionStoreCommand(cmd_arg_list, &reply);
+    auto [success, cmd] =
+        ParseSUnionStoreCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4681,7 +4689,7 @@ brpc::RedisCommandHandlerResult ExistsHandler::Run(
     RedisReplier reply(output);
     std::vector<std::string_view> cmd_arg_list = Transform(args);
 
-    auto [success, cmd] = ParseExistsCommand(cmd_arg_list, &reply);
+    auto [success, cmd] = ParseExistsCommand(ctx->ns_id, cmd_arg_list, &reply);
     if (success)
     {
         bool in_tx = ctx->txm != nullptr;
@@ -4741,7 +4749,7 @@ brpc::RedisCommandHandlerResult ScanHandler::Run(
         bool in_tx = ctx->txm != nullptr;
         TransactionExecution *txm =
             in_tx ? ctx->txm : redis_impl_->NewTxm(iso_level_, cc_protocol_);
-        const TableName *table = redis_impl_->RedisTableName(ctx->db_id);
+        const TableName *table = redis_impl_->RedisTableName(ctx);
         redis_impl_->ExecuteCommand(
             ctx, txm, table, &cmd, &reply, in_tx ? false : auto_commit_);
     }
@@ -4766,7 +4774,7 @@ brpc::RedisCommandHandlerResult KeysHandler::Run(
         bool in_tx = ctx->txm != nullptr;
         TransactionExecution *txm =
             in_tx ? ctx->txm : redis_impl_->NewTxm(iso_level_, cc_protocol_);
-        auto *table = redis_impl_->RedisTableName(ctx->db_id);
+        auto *table = redis_impl_->RedisTableName(ctx);
         redis_impl_->ExecuteCommand(
             ctx, txm, table, &cmd, &reply, in_tx ? false : auto_commit_);
     }
