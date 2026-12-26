@@ -165,6 +165,22 @@ start_server {tags {"namespace"}} {
             assert_equal {admin:key} [r eval {return redis.call('KEYS', '*')} 0]
         }
 
+        test {KEYS finds the keys whatever bytes the namespace's prefix has} {
+            # Each FLUSHDB changes the prefix, the last byte of which counts up.
+            set client [tenant_client [fresh_namespace ns-bytes]]
+            for {set i 0} {$i < 130} {incr i} {
+                $client flushdb
+                $client mset k1 v k2 v other v
+                assert_equal {k1 k2 other} [lsort [$client keys *]] "round $i"
+                assert_equal {k1 k2} [lsort [$client keys k*]] "round $i"
+                assert_equal {k2} [$client keys k2] "round $i"
+                assert_equal {k1 k2} \
+                    [lsort [lindex [$client scan 0 match k* count 1000] 1]] "round $i"
+            }
+            $client close
+            r namespace del ns-bytes
+        }
+
         test {A script reads and writes the client's namespace only} {
             r set key admin
             $one set key one

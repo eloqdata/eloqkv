@@ -5352,6 +5352,11 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
         {
             filter_pushdown = true;
         }
+        // The requests below only refer to the pattern, so it outlives them.
+        const std::string engine_pattern =
+            filter_pushdown
+                ? ComposeNamespacePattern(ns, cmd->pattern_.StringView())
+                : std::string();
 
         ScanOpenTxRequest scan_open(
             redis_table_name,
@@ -5374,9 +5379,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
             nullptr,
             txm,
             filter_pushdown ? static_cast<int32_t>(cmd->obj_type_) : -1,
-            filter_pushdown
-                ? ComposeNamespaceKey(ns, cmd->pattern_.StringView())
-                : "",
+            engine_pattern,
             save_point);
 
         bool success = SendTxRequestAndWaitResult(txm, &scan_open, output);
@@ -5425,9 +5428,7 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                 nullptr,
                 txm,
                 filter_pushdown ? static_cast<int32_t>(cmd->obj_type_) : -1,
-                filter_pushdown
-                    ? ComposeNamespaceKey(ns, cmd->pattern_.StringView())
-                    : "",
+                engine_pattern,
                 &plan);
             success = SendTxRequestAndWaitResult(txm, &scan_batch_req, output);
             if (!success)

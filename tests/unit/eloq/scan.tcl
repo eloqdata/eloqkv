@@ -357,4 +357,13 @@ test "MULTI/EXEC with multiple KEYS * and DEL commands" {
     assert_equal 3 [r dbsize]
 }
 
+test "KEYS with a long pattern" {
+    r flushdb
+    r mset customer:profile:region:1 v customer:profile:region:2 v customer:x v
+    assert_equal {customer:profile:region:1 customer:profile:region:2} \
+        [lsort [r keys customer:profile:region:*]]
+    assert_equal {customer:profile:region:2} [r keys customer:profile:region:2]
+    assert_equal {} [r keys customer:profile:region:3]
+}
+
 }

@@ -63,7 +63,8 @@ keep their scope. Internal paths that already hold physical or metadata keys use
 `EloqKey::Raw`.
 
 `RedisTableName(ctx)` selects `ns_data_0` whenever the connection has a prefix.
-SCAN, KEYS, and DBSIZE additionally use prefix-bounded ranges.
+SCAN, KEYS, and DBSIZE additionally use prefix-bounded ranges, in which a prefix
+may contain bytes that are special in a pattern (`ComposeNamespacePattern`).
 Replies that name a key (SCAN, KEYS, LMPOP, BLMPOP, BLPOP, BRPOP, ZMPOP) are
 given without the prefix.
 
@@ -126,7 +127,7 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
 | Claim | Repository source |
 |---|---|
 | Namespace tables and per-command binding refresh | `src/redis_service.cpp`, `include/redis_service.h` |
-| Prefix format and delimiter-safe encoding | `include/namespace/prefix.h`, `include/namespace/context.h`, `src/b255.cpp` |
+| Prefix format, delimiter-safe encoding, and patterns | `include/namespace/prefix.h`, `include/namespace/context.h`, `src/b255.cpp` |
 | Physical keys from a prefix and a user's key, and raw keys | `include/eloqkv_key.h` |
 | A script's connection | `src/lua_interpreter.cpp` |
 | Token authentication and namespace command policy | `src/redis_command.cpp`, `include/redis_command.h`, `src/namespace/token.cpp` |
