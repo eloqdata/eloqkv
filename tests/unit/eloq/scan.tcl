@@ -73,7 +73,7 @@ start_server {tags {"scan network"}} {
             set cur 0
             set keys {}
             while 1 {
-                set res [r scan $cur match $pattern]
+                set res [r scan $cur match $pattern count 2]
                 set cur [lindex $res 0]
                 lappend keys {*}[lindex $res 1]
                 if {$cur == 0} break
