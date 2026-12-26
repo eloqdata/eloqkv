@@ -2831,27 +2831,31 @@ bool RedisServiceImpl::ExecuteFlushDBCommand(
 {
     if (ctx && ctx->ns != "default" && !ctx->ns.empty() && ctx->ns_meta)
     {
-        uint64_t old_epoch =
-            ctx->ns_meta->epoch.load(std::memory_order_relaxed);
-        uint64_t new_epoch = old_epoch + 1;
-
+        // Increment the stored epoch instead of writing the cached one plus 1:
+        // if another flush has just raised it, that would be the same epoch
+        // again or an older one, whose keys would come back.
         EloqKey e_key = EloqKey::Raw("e:" + ctx->ns_meta->encoded_id);
-        std::string new_epoch_str = std::to_string(new_epoch);
-        SetCommand set_e_cmd(new_epoch_str);
-        ObjectCommandTxRequest set_e_req(namespace_table_name_.get(),
-                                         &e_key,
-                                         &set_e_cmd,
-                                         /*auto_commit=*/false,
-                                         /*always_redirect=*/true,
-                                         txm);
-        bool success = SendTxRequestAndWaitResult(txm, &set_e_req, nullptr);
-        if (!success)
+        IntOpCommand incr_e_cmd(1);
+        ObjectCommandTxRequest incr_e_req(namespace_table_name_.get(),
+                                          &e_key,
+                                          &incr_e_cmd,
+                                          /*auto_commit=*/false,
+                                          /*always_redirect=*/true,
+                                          txm);
+        bool success = SendTxRequestAndWaitResult(txm, &incr_e_req, nullptr);
+        // Epochs start at 1. A result of 1 means that there was none: the
+        // namespace has been deleted meanwhile.
+        if (!success || incr_e_cmd.result_.err_code_ != RD_OK ||
+            incr_e_cmd.result_.int_val_ <= 1)
         {
             if (auto_commit)
                 AbortTx(txm);
             output->OnError("Failed to update namespace epoch in DB");
             return false;
         }
+
+        const uint64_t new_epoch = incr_e_cmd.result_.int_val_;
+        const uint64_t old_epoch = new_epoch - 1;
 
         // Write GC record atomically in the same transaction
         EloqKey gc_key = EloqKey::Raw("g:" + ctx->ns_meta->encoded_id + ":" +
@@ -2882,8 +2886,7 @@ bool RedisServiceImpl::ExecuteFlushDBCommand(
             }
         }
 
-        // Update in-memory metadata epoch
-        ctx->ns_meta->epoch.store(new_epoch, std::memory_order_release);
+        namespace_manager_.RaiseEpoch(*ctx->ns_meta, new_epoch);
 
         output->OnStatus("OK");
         return true;

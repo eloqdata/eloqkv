@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -16,6 +17,21 @@ namespace EloqKV
 
 struct NamespaceMetadata
 {
+    /**
+     * @brief Raises the epoch, never lowers it: two flushes can end in the
+     * other order than their transactions.
+     * @param new_epoch An epoch that the storage has or had.
+     */
+    void RaiseEpoch(uint64_t new_epoch)
+    {
+        uint64_t current = epoch.load(std::memory_order_relaxed);
+        while (current < new_epoch &&
+               !epoch.compare_exchange_weak(
+                   current, new_epoch, std::memory_order_release))
+        {
+        }
+    }
+
     std::string ns_name;
     std::string encoded_id;
     NamespaceToken token;
@@ -33,9 +49,22 @@ class INamespaceStorage
 public:
     virtual ~INamespaceStorage() = default;
     virtual NamespaceToken GetToken(std::string_view ns) = 0;
-    virtual std::string ByToken(const NamespaceToken &token,
-                                std::string &ns_id,
-                                uint64_t &epoch) = 0;
+    /**
+     * @brief Finds the namespace of a token.
+     * @param token The token.
+     * @param[out] ns_id The namespace's encoded id.
+     * @param[out] epoch The namespace's epoch.
+     * @param on_found Called with the namespace's name after the other results
+     * are set, and before the storage lets anyone change what was read. May be
+     * null.
+     * @return The namespace's name. Empty if the token has no namespace, or if
+     * the storage could not be read.
+     */
+    virtual std::string ByToken(
+        const NamespaceToken &token,
+        std::string &ns_id,
+        uint64_t &epoch,
+        const std::function<void(const std::string &)> &on_found) = 0;
     virtual bool Add(std::string_view ns, const NamespaceToken &token) = 0;
     virtual bool Set(std::string_view ns, const NamespaceToken &token) = 0;
     virtual bool Del(std::string_view ns) = 0;
@@ -66,9 +95,11 @@ public:
     bool Set(std::string_view ns, const NamespaceToken &token) override;
     bool Del(std::string_view ns) override;
     NamespaceToken GetToken(std::string_view ns) override;
-    std::string ByToken(const NamespaceToken &token,
-                        std::string &ns_id,
-                        uint64_t &epoch) override;
+    std::string ByToken(
+        const NamespaceToken &token,
+        std::string &ns_id,
+        uint64_t &epoch,
+        const std::function<void(const std::string &)> &on_found) override;
     std::map<NamespaceToken, std::string> List() override;
 
 private:
@@ -80,11 +111,6 @@ struct CacheState
     std::unordered_map<std::string, std::shared_ptr<NamespaceMetadata>>
         ns_metadata;
     std::map<NamespaceToken, std::shared_ptr<NamespaceMetadata>> token_metadata;
-    /**
-     * Counts RemoveMetadata() calls. A lookup that read the storage before a
-     * removal must not cache what it found.
-     */
-    uint64_t removals_{0};
 };
 
 class NamespaceManager
@@ -119,12 +145,21 @@ public:
         const NamespaceToken &token) const;
 
     /**
-     * Drops the cached metadata of a namespace and marks it as revoked, which
-     * ends the login of every connection that uses it.
-     *
-     * @param ns_name The name of the namespace.
+     * @brief Tells the connections of a namespace that a flush has raised its
+     * epoch. To be called after the flush has committed.
+     * @param meta The namespace as the flushing connection sees it.
+     * @param epoch The new epoch.
      */
-    void RemoveMetadata(std::string_view ns_name);
+    void RaiseEpoch(NamespaceMetadata &meta, uint64_t epoch) const;
+    /**
+     * @brief Drops the cached metadata of a namespace and marks it as revoked,
+     * which ends the login of every connection that uses it.
+     * @param ns_name The name of the namespace.
+     * @param new_token The token that is valid from now on. A client may have
+     * logged in with it already and stays logged in. Null if there is none.
+     */
+    void RemoveMetadata(std::string_view ns_name,
+                        const NamespaceToken *new_token = nullptr);
 
     void StartGCDaemon()
     {
@@ -138,6 +173,20 @@ public:
     }
 
 private:
+    /**
+     * @brief Caches a namespace that was read from the storage.
+     * @param token The namespace's token.
+     * @param ns_name The namespace's name.
+     * @param ns_id The namespace's encoded id.
+     * @param epoch The namespace's epoch.
+     * @return The cached object.
+     */
+    std::shared_ptr<NamespaceMetadata> CacheMetadata(
+        const NamespaceToken &token,
+        const std::string &ns_name,
+        const std::string &ns_id,
+        uint64_t epoch) const;
+
     std::unique_ptr<INamespaceStorage> storage_;
     mutable Rcu<CacheState> rcu_state_;
 };

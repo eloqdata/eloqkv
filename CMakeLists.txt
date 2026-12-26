@@ -543,6 +543,10 @@ if(${BUILD_WITH_TESTS})
     target_link_libraries(pubsub_reply_lifetime_test PRIVATE Catch2::Catch2WithMain ${ABSEIL} ${LOG_LIB} ${RESELOQ_LIBRARY} lua fpconv ${DYNAMIC_LIB})
     add_test(NAME pubsub_reply_lifetime_test COMMAND pubsub_reply_lifetime_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 
+    add_executable(namespace_manager_test ./tests/unit/eloq/namespace_manager_test.cpp ${RESELOQ_RESOURCES})
+    target_link_libraries(namespace_manager_test PRIVATE Catch2::Catch2WithMain ${ABSEIL} ${LOG_LIB} ${RESELOQ_LIBRARY} lua fpconv ${DYNAMIC_LIB})
+    add_test(NAME namespace_manager_test COMMAND namespace_manager_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
     if(WITH_DATA_STORE STREQUAL "ROCKSDB")
         add_executable(rocksdb_handler_test ./tests/unit/eloq/rocksdb_handler_test.cpp ${RESELOQ_RESOURCES})
         target_link_libraries(rocksdb_handler_test PRIVATE Catch2::Catch2WithMain ${ABSEIL} ${LOG_LIB} ${RESELOQ_LIBRARY} lua fpconv ${DYNAMIC_LIB})
