@@ -54,6 +54,34 @@ start_server {tags {"scan network"}} {
         assert_equal 100 [llength $keys]
     }
 
+    test "KEYS and SCAN with special characters before the first *" {
+        r flushdb
+        r mset hello v hallo v hxllo v h*llo v hzz v other v
+        foreach {pattern matches} {
+            h?llo      {h*llo hallo hello hxllo}
+            h?llo*     {h*llo hallo hello hxllo}
+            h\[ae]llo* {hallo hello}
+            h\[^e]l*   {h*llo hallo hxllo}
+            h\[a-f]*o  {hallo hello}
+            h\\*l*     {h*llo}
+            ?e*        {hello}
+            h*         {h*llo hallo hello hxllo hzz}
+            hello      {hello}
+        } {
+            assert_equal $matches [lsort [r keys $pattern]] "KEYS $pattern"
+
+            set cur 0
+            set keys {}
+            while 1 {
+                set res [r scan $cur match $pattern count 2]
+                set cur [lindex $res 0]
+                lappend keys {*}[lindex $res 1]
+                if {$cur == 0} break
+            }
+            assert_equal $matches [lsort -unique $keys] "SCAN $pattern"
+        }
+    }
+
     test "SCAN TYPE" {
         r flushdb
         # populate only creates strings
