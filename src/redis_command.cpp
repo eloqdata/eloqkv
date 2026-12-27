@@ -1505,19 +1505,13 @@ void AuthCommand::Execute(RedisServiceImpl *redis_impl,
     {
         result_.err_code_ = RD_OK;
         ctx->authenticated = true;
-        ctx->ns = ns_meta->ns_name;
-        ctx->ns_meta = ns_meta;
-        ctx->ns_id = NamespacePrefix::MakePrefix(
-            ns_meta->encoded_id,
-            ns_meta->epoch.load(std::memory_order_relaxed));
+        ctx->EnterNamespace(std::move(ns_meta));
     }
     else if (password_ == requirepass)
     {
         result_.err_code_ = RD_OK;
         ctx->authenticated = true;
-        ctx->ns = "default";
-        ctx->ns_id = "";
-        ctx->ns_meta = nullptr;
+        ctx->EnterNamespace(nullptr);
     }
     else
     {

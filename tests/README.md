@@ -14,6 +14,7 @@ match different external server configurations:
 | Option               | Impact                                                   |
 | -------------------- | -------------------------------------------------------- |
 | `--singledb`         | Only use database 0, don't assume others are supported. |
+| `--password`         | Log every connection in with this password or namespace token. |
 | `--ignore-encoding`  | Skip all checks for specific encoding.  |
 | `--ignore-digest`    | Skip key value digest validations. |
 | `--cluster-mode`     | Run in strict Redis Cluster compatibility mode. |

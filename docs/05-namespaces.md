@@ -34,10 +34,14 @@ On success, the connection stores the namespace metadata object and its current
 prefix. The administrative password continues to authenticate the default
 namespace.
 
-Before each command, `DispatchCommand` resolves the token against the live
-metadata cache. A valid binding refreshes the prefix from the current epoch; a
-deleted or rotated binding is cleared. `NamespaceGuard` then installs that
-prefix in bthread-local context for the duration of dispatch.
+All connections of a namespace share its metadata object, which carries the
+current epoch and whether the token has been revoked. Before each command,
+`DispatchCommand` rebuilds the prefix if the epoch has moved. If the token was
+replaced or the namespace deleted, it ends the connection's login: queued
+commands are dropped, an open transaction is aborted, and the client gets
+`NOAUTH` until it logs in again. A connection never falls back to the default
+namespace, which belongs to the administrator. `NamespaceGuard` then installs
+the prefix in bthread-local context for the duration of dispatch.
 
 Normal `EloqKey` construction prepends the current prefix. This makes tenant
 scope part of the physical key at parse time, so queued `MULTI` commands,
@@ -60,13 +64,15 @@ cluster mode.
 - **Authenticate/use:** resolve the token through the manager's RCU cache,
   falling back to transactional metadata reads, then bind the connection.
 - **Refresh:** replace the bearer token while retaining namespace id and epoch;
-  invalidate the cached old binding.
+  mark the cached binding of the replaced token as revoked, which ends the login
+  of the connections that use it, and of no others.
 - **Delete:** atomically remove the live metadata and write a GC marker for the
   current physical prefix. Data becomes unreachable at commit without waiting
-  for physical deletion.
-- **Flush:** atomically increment the epoch and write a GC marker for the prior
-  prefix. Both `FLUSHDB` and `FLUSHALL` take this path inside a non-default
-  namespace, making the logical flush independent of namespace size.
+  for physical deletion, and open connections lose their login.
+- **Flush:** increment the stored epoch and write a GC marker for the prior
+  prefix in one transaction, then raise the cached epoch. Both `FLUSHDB` and
+  `FLUSHALL` take this path inside a non-default namespace, making the logical
+  flush independent of namespace size.
 
 The id keeps data keys independent of a renameable/display name, while the
 epoch makes logical invalidation an atomic metadata operation. Space
@@ -99,6 +105,21 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
   or a removed token.
 - Per-command metadata refresh makes an epoch change visible to existing
   connections without rebinding them manually.
+- On the server that runs a flush, the cached epoch is up to date when the flush
+  replies. A login caches the epoch before its read transaction releases the
+  lock on it, so a flush commits either before that read or after the entry
+  exists. A cached epoch only rises.
+- Every server has a cache of its own. A flush, token refresh, or deletion on
+  one server does not update the caches of others. A flush therefore reads the
+  token again in its own transaction. If it was replaced or deleted, the flush
+  fails and the connections with that token have to log in again.
+- When a server finds that the token of a connection is no longer valid, the
+  connection has to log in again. A refresh or deletion ends the logins on the
+  server that runs it, including those with a token that was already replaced
+  through another server.
+- A login ends before the connection's next command. A command that is running or
+  blocked when the token is revoked still finishes, and subscriptions stay:
+  Pub/Sub channels do not belong to a namespace.
 - The GC service must stop before Data Substrate because it may have outstanding
   engine requests.
 

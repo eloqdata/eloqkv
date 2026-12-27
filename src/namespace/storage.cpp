@@ -54,9 +54,11 @@ NamespaceToken NamespaceStorage::GetToken(std::string_view ns)
     return NamespaceToken();
 }
 
-std::string NamespaceStorage::ByToken(const NamespaceToken &token,
-                                      std::string &ns_id,
-                                      uint64_t &epoch)
+std::string NamespaceStorage::ByToken(
+    const NamespaceToken &token,
+    std::string &ns_id,
+    uint64_t &epoch,
+    const std::function<void(const std::string &)> &on_found)
 {
     ns_id = "";
     epoch = 1;
@@ -114,7 +116,12 @@ std::string NamespaceStorage::ByToken(const NamespaceToken &token,
             /*always_redirect=*/true,
             txm);
         success = server_->ExecuteNamespaceTxRequest(txm, tx_req_i.get());
-        if (success && cmd_i->result_.err_code_ == RD_OK)
+        if (!success)
+        {
+            txservice::AbortTx(txm);
+            return "";
+        }
+        if (cmd_i->result_.err_code_ == RD_OK)
         {
             ns_name = cmd_i->result_.str_;
         }
@@ -130,7 +137,13 @@ std::string NamespaceStorage::ByToken(const NamespaceToken &token,
             /*always_redirect=*/true,
             txm);
         success = server_->ExecuteNamespaceTxRequest(txm, tx_req_e.get());
-        if (success && cmd_e->result_.err_code_ == RD_OK)
+        if (!success)
+        {
+            // Without the epoch the connection would use flushed keys.
+            txservice::AbortTx(txm);
+            return "";
+        }
+        if (cmd_e->result_.err_code_ == RD_OK)
         {
             try
             {
@@ -143,6 +156,12 @@ std::string NamespaceStorage::ByToken(const NamespaceToken &token,
         }
     }
 
+    if (!ns_name.empty() && on_found)
+    {
+        // The transaction keeps its read locks until it commits, so nothing
+        // that was read can change before on_found returns.
+        on_found(ns_name);
+    }
     txservice::CommitTx(txm);
     return ns_name;
 }
@@ -325,8 +344,11 @@ bool NamespaceStorage::Add(std::string_view ns, const NamespaceToken &token)
     return commit_success;
 }
 
-bool NamespaceStorage::Set(std::string_view ns, const NamespaceToken &token)
+bool NamespaceStorage::Set(std::string_view ns,
+                           const NamespaceToken &token,
+                           NamespaceToken &old_token)
 {
+    old_token = NamespaceToken();
     if (!token.valid)
     {
         return false;
@@ -422,15 +444,16 @@ bool NamespaceStorage::Set(std::string_view ns, const NamespaceToken &token)
     std::string encoded_id;
     if (cmd_ns.result_.err_code_ == RD_OK)
     {
-        std::string old_token = cmd_ns.result_.str_;
-        if (old_token == token.RawView())
+        const std::string old_token_raw = cmd_ns.result_.str_;
+        if (old_token_raw == token.RawView())
         {
             txservice::CommitTx(txm);
             return true;
         }
 
+        old_token = NamespaceToken(old_token_raw);
         old_token_key = std::make_unique<EloqKey>(
-            EloqKey::Raw(std::string(kTokenPrefix) + old_token));
+            EloqKey::Raw(std::string(kTokenPrefix) + old_token_raw));
 
         GetCommand cmd_old_t;
         ObjectCommandTxRequest tx_req_old_t(server_->NamespaceTableName(),
@@ -566,8 +589,9 @@ bool NamespaceStorage::Set(std::string_view ns, const NamespaceToken &token)
     return commit_success;
 }
 
-bool NamespaceStorage::Del(std::string_view ns)
+bool NamespaceStorage::Del(std::string_view ns, NamespaceToken &old_token)
 {
+    old_token = NamespaceToken();
     TransactionExecution *txm =
         server_->NewTxm(IsolationLevel::RepeatableRead, CcProtocol::Locking);
     if (txm == nullptr)
@@ -600,6 +624,7 @@ bool NamespaceStorage::Del(std::string_view ns)
     }
 
     std::string token = cmd_ns->result_.str_;
+    old_token = NamespaceToken(token);
     std::string encoded_id;
 
     check_token_key = std::make_unique<EloqKey>(
