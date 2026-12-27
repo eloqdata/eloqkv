@@ -1,7 +1,9 @@
 # Needs a server with requirepass, and the runner's --password set to it.
-# Skipped otherwise, because namespaces cannot be managed then.
+# Skipped without --password, inside a namespace and in cluster mode, because
+# namespaces cannot be managed then.
 start_server {tags {"namespace"}} {
-    if {[catch {r namespace get *}]} {
+    if {$::password eq {} || $::cluster_mode ||
+        [r namespace current] ne {default}} {
         test {Namespace tests are skipped without the server's password} {} {}
     } else {
         # A connection of its own that has not logged in.

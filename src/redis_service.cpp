@@ -2843,6 +2843,12 @@ bool RedisServiceImpl::ExecuteFlushDBCommand(
         if (!success || get_t_cmd.result_.err_code_ != RD_OK ||
             get_t_cmd.result_.str_ != ctx->ns_meta->encoded_id)
         {
+            if (success && (get_t_cmd.result_.err_code_ == RD_NIL ||
+                            get_t_cmd.result_.err_code_ == RD_OK))
+            {
+                // The storage has answered: the token is no longer valid.
+                namespace_manager_.RevokeToken(ctx->ns_meta->token);
+            }
             if (auto_commit)
                 AbortTx(txm);
             output->OnError("Failed to verify the namespace token");

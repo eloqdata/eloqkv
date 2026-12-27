@@ -344,8 +344,11 @@ bool NamespaceStorage::Add(std::string_view ns, const NamespaceToken &token)
     return commit_success;
 }
 
-bool NamespaceStorage::Set(std::string_view ns, const NamespaceToken &token)
+bool NamespaceStorage::Set(std::string_view ns,
+                           const NamespaceToken &token,
+                           NamespaceToken &old_token)
 {
+    old_token = NamespaceToken();
     if (!token.valid)
     {
         return false;
@@ -441,15 +444,16 @@ bool NamespaceStorage::Set(std::string_view ns, const NamespaceToken &token)
     std::string encoded_id;
     if (cmd_ns.result_.err_code_ == RD_OK)
     {
-        std::string old_token = cmd_ns.result_.str_;
-        if (old_token == token.RawView())
+        const std::string old_token_raw = cmd_ns.result_.str_;
+        if (old_token_raw == token.RawView())
         {
             txservice::CommitTx(txm);
             return true;
         }
 
+        old_token = NamespaceToken(old_token_raw);
         old_token_key = std::make_unique<EloqKey>(
-            EloqKey::Raw(std::string(kTokenPrefix) + old_token));
+            EloqKey::Raw(std::string(kTokenPrefix) + old_token_raw));
 
         GetCommand cmd_old_t;
         ObjectCommandTxRequest tx_req_old_t(server_->NamespaceTableName(),
@@ -585,8 +589,9 @@ bool NamespaceStorage::Set(std::string_view ns, const NamespaceToken &token)
     return commit_success;
 }
 
-bool NamespaceStorage::Del(std::string_view ns)
+bool NamespaceStorage::Del(std::string_view ns, NamespaceToken &old_token)
 {
+    old_token = NamespaceToken();
     TransactionExecution *txm =
         server_->NewTxm(IsolationLevel::RepeatableRead, CcProtocol::Locking);
     if (txm == nullptr)
@@ -619,6 +624,7 @@ bool NamespaceStorage::Del(std::string_view ns)
     }
 
     std::string token = cmd_ns->result_.str_;
+    old_token = NamespaceToken(token);
     std::string encoded_id;
 
     check_token_key = std::make_unique<EloqKey>(
