@@ -203,6 +203,16 @@ private:
         const std::string &ns_id,
         uint64_t epoch) const;
 
+    /**
+     * @brief Returns the token that this server has cached for a namespace. It
+     * is outdated if the token was replaced through another server. Read before
+     * this server replaces the token or deletes the namespace, it is certainly
+     * no longer valid afterwards, unless the new token is the same.
+     * @param ns The namespace's name.
+     * @return The token. Not valid if the namespace is not cached.
+     */
+    NamespaceToken CachedToken(std::string_view ns) const;
+
     std::unique_ptr<INamespaceStorage> storage_;
     mutable Rcu<CacheState> rcu_state_;
 };

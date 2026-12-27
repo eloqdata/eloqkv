@@ -129,7 +129,9 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
   token again in its own transaction. If it was replaced or deleted, the flush
   fails and the connections with that token have to log in again.
 - When a server finds that the token of a connection is no longer valid, the
-  connection has to log in again.
+  connection has to log in again. A refresh or deletion ends the logins on the
+  server that runs it, including those with a token that was already replaced
+  through another server.
 - The GC service must stop before Data Substrate because it may have outstanding
   engine requests.
 

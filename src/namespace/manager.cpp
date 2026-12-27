@@ -167,11 +167,16 @@ bool NamespaceManager::Set(std::string_view ns, const NamespaceToken &token)
 {
     if (storage_)
     {
+        const NamespaceToken cached_token = CachedToken(ns);
         NamespaceToken old_token;
         bool ok = storage_->Set(ns, token, old_token);
         if (ok && old_token.valid)
         {
             RevokeToken(old_token);
+        }
+        if (ok && cached_token.valid && !(cached_token == token))
+        {
+            RevokeToken(cached_token);
         }
         return ok;
     }
@@ -182,11 +187,16 @@ bool NamespaceManager::Del(std::string_view ns)
 {
     if (storage_)
     {
+        const NamespaceToken cached_token = CachedToken(ns);
         NamespaceToken old_token;
         bool ok = storage_->Del(ns, old_token);
         if (ok && old_token.valid)
         {
             RevokeToken(old_token);
+        }
+        if (ok && cached_token.valid)
+        {
+            RevokeToken(cached_token);
         }
         return ok;
     }
@@ -315,6 +325,14 @@ void NamespaceManager::RaiseEpoch(NamespaceMetadata &meta, uint64_t epoch) const
     {
         it->second->RaiseEpoch(epoch);
     }
+}
+
+NamespaceToken NamespaceManager::CachedToken(std::string_view ns) const
+{
+    auto current_state = rcu_state_.Read();
+    auto it = current_state->ns_metadata.find(std::string(ns));
+    return it != current_state->ns_metadata.end() ? it->second->token
+                                                  : NamespaceToken();
 }
 
 void NamespaceManager::RevokeToken(const NamespaceToken &token)
