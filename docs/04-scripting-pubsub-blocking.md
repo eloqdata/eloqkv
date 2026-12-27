@@ -72,8 +72,18 @@ from waiting:
 4. The multi-object command selects the winning key, discards the other parked
    requests, and performs the actual pop (and destination push for move
    commands) before committing.
-5. Timeout or failure sends discard operations that remove parked requests and
-   complete the client request without a data mutation.
+5. Timeout, server shutdown, a client that leaves, or failure sends discard
+   operations that remove parked requests and complete the client request
+   without a data mutation. The reply is nil after a timeout and an `UNBLOCKED`
+   error after a shutdown, which would otherwise wait for the command: brpc
+   closes the listener only after the running commands have replied.
+
+Nothing reads a connection while its command waits, so brpc does not notice that
+the client has closed it. The command asks the kernel (`ClientHasLeft`), whenever
+its transaction is re-enlisted and once more between wakeup and pop. In the
+second case the transaction aborts, and the element goes to the next waiter. A
+client that vanishes without closing its connection, such as a machine that
+lost power, is not noticed.
 
 The client bthread waits on the transaction request while yielding scheduler
 capacity. The transaction state machine remains heap-owned and is periodically

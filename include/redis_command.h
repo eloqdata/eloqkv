@@ -685,6 +685,11 @@ struct RedisMultiObjectCommand : public txservice::MultiObjectTxCommand
     std::vector<std::vector<txservice::TxCommand *>> vct_cmd_ptrs_;
     // The current step, according it to get keys and commands.
     size_t curr_step_{0};
+    /**
+     * The socket of the client that waits for a blocking command, -1 if there
+     * is none. The connection keeps it open while the command runs.
+     */
+    int client_fd_{-1};
 };
 
 /**
@@ -2923,6 +2928,29 @@ struct BlockDiscardCommand : public ListCommand
     }
 };
 
+/**
+ * Tells whether a client has closed its connection, or its side of it.
+ *
+ * Nothing reads a connection while one of its commands runs, so brpc does not
+ * notice that the client of a blocked command has left. This asks the kernel.
+ *
+ * @param fd The client's socket, or -1 if there is none.
+ * @return True if the client has left.
+ */
+bool ClientHasLeft(int fd);
+
+/**
+ * Tells whether a blocked command has to stop waiting: its timeout has passed,
+ * the server was asked to quit, or the client has left. The server closes only
+ * after every running command has replied, so a command that waits longer keeps
+ * it from stopping.
+ *
+ * @param ts_expired The end of the command's timeout in microseconds.
+ * @param client_fd The client's socket, or -1 if there is none.
+ * @return True if the command must not wait any longer.
+ */
+bool BlockingWaitEnded(uint64_t ts_expired, int client_fd);
+
 struct BLMoveCommand : public RedisMultiObjectCommand
 {
 public:
@@ -2959,7 +2987,7 @@ public:
             return false;
         }
 
-        return txservice::LocalCcShards::ClockTs() > ts_expired_;
+        return BlockingWaitEnded(ts_expired_, client_fd_);
     }
 
     uint32_t NumOfFinishBlockCommands() const override
@@ -3031,7 +3059,7 @@ public:
             return false;
         }
 
-        return txservice::LocalCcShards::ClockTs() > ts_expired_;
+        return BlockingWaitEnded(ts_expired_, client_fd_);
     }
 
     uint32_t NumOfFinishBlockCommands() const override

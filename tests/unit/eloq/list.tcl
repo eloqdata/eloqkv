@@ -774,6 +774,43 @@ foreach {pop} {BLPOP BLMPOP_LEFT} {
     }
 }
 
+    foreach cmd {
+        {blpop list{t} 0}
+        {brpop other{t} list{t} 0}
+        {blmpop 0 1 list{t} left count 2}
+        {blmove list{t} target{t} left right 0}
+        {brpoplpush list{t} target{t} 0}
+    } {
+        test "[lindex $cmd 0]: a client that disconnects while blocked takes no element" {
+            r del list{t} other{t} target{t}
+            set rd [redis_deferring_client]
+            $rd {*}$cmd
+            wait_for_blocked_clients_count 1
+            $rd close
+            wait_for_blocked_clients_count 0
+
+            assert_equal 1 [r rpush list{t} job]
+            assert_equal {job} [r lrange list{t} 0 -1]
+            assert_equal 0 [r exists target{t}]
+        }
+
+        test "[lindex $cmd 0]: an element goes to the next client if the first has just disconnected" {
+            r del list{t} other{t} target{t}
+            set rd1 [redis_deferring_client]
+            set rd2 [redis_deferring_client]
+            $rd1 {*}$cmd
+            wait_for_blocked_clients_count 1
+            $rd2 blpop list{t} 0
+            wait_for_blocked_clients_count 2
+
+            $rd1 close
+            r rpush list{t} job
+            assert_equal {list{t} job} [$rd2 read]
+            assert_equal 0 [r exists list{t} target{t}]
+            $rd2 close
+        }
+    }
+
     test "BLPOP with same key multiple times should work (issue #801)" {
         set rd [redis_deferring_client]
         r del list1{t} list2{t}

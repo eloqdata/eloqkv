@@ -2786,6 +2786,11 @@ bool RedisServiceImpl::ExecuteCommand(RedisConnectionContext *ctx,
                                       bool auto_commit,
                                       bool always_redirect)
 {
+    if (cmd->IsBlockCommand() && ctx->socket != nullptr)
+    {
+        cmd->client_fd_ = ctx->socket->fd();
+    }
+
     MultiObjectCommandTxRequest tx_req(
         RedisTableName(ctx->db_id), cmd, auto_commit, always_redirect, txm);
 
