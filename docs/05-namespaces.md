@@ -79,8 +79,8 @@ cluster mode.
 - **Authenticate/use:** resolve the token through the manager's RCU cache,
   falling back to transactional metadata reads, then bind the connection.
 - **Refresh:** replace the bearer token while retaining namespace id and epoch;
-  mark the cached old binding as revoked, which ends the login of the
-  connections that use it.
+  mark the cached binding of the replaced token as revoked, which ends the login
+  of the connections that use it, and of no others.
 - **Delete:** atomically remove the live metadata and write a GC marker for the
   current physical prefix. Data becomes unreachable at commit without waiting
   for physical deletion, and open connections lose their login.
@@ -126,7 +126,8 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
   exists. A cached epoch only rises.
 - Every server has a cache of its own. A flush, token refresh, or deletion on
   one server does not update the caches of others. A flush therefore reads the
-  token again in its own transaction and fails if it was replaced or deleted.
+  token again in its own transaction. If it was replaced or deleted, the flush
+  fails and the connections with that token have to log in again.
 - When a server finds that the token of a connection is no longer valid, the
   connection has to log in again.
 - The GC service must stop before Data Substrate because it may have outstanding

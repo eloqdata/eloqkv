@@ -57,15 +57,22 @@ public:
         return false;
     }
 
-    bool Set(std::string_view, const NamespaceToken &token) override
+    bool Set(std::string_view,
+             const NamespaceToken &token,
+             NamespaceToken &old_token) override
     {
+        old_token = token == token_ ? NamespaceToken() : token_;
         token_ = token;
+        RunCommitted();
         return true;
     }
 
-    bool Del(std::string_view) override
+    bool Del(std::string_view, NamespaceToken &old_token) override
     {
-        return false;
+        old_token = token_;
+        token_ = EloqKV::GenerateRandomToken();  // No client knows it.
+        RunCommitted();
+        return true;
     }
 
     std::map<NamespaceToken, std::string> List() override
@@ -79,6 +86,19 @@ public:
     bool readable_{true};
     /** Runs once, right after the next read has ended. */
     std::function<void()> waiting_;
+    /** Runs once, after the next change is stored and before the manager is
+     * told. */
+    std::function<void()> committed_;
+
+private:
+    void RunCommitted()
+    {
+        if (std::function<void()> committed = std::move(committed_))
+        {
+            committed_ = nullptr;
+            committed();
+        }
+    }
 };
 
 /** A manager and the storage that it owns. */
@@ -152,10 +172,50 @@ TEST_CASE("a new token ends the logins with the old one only")
 {
     Fixture f;
     auto old_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
-    f.storage_->token_ = EloqKV::GenerateRandomToken();
-    auto new_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
-    // The refresh that set the new token tells the cache only now.
-    REQUIRE(f.manager_->Set("ns", f.storage_->token_));
+    const NamespaceToken new_token = EloqKV::GenerateRandomToken();
+    std::shared_ptr<EloqKV::NamespaceMetadata> new_meta;
+    // A client logs in with the new token before the cache is told about it.
+    f.storage_->committed_ = [&]
+    { new_meta = f.manager_->GetMetadataByToken(new_token); };
+    REQUIRE(f.manager_->Set("ns", new_token));
+    REQUIRE(old_meta->revoked_);
+    REQUIRE_FALSE(new_meta->revoked_);
+    REQUIRE(f.manager_->GetMetadataByToken(new_token) == new_meta);
+}
+
+TEST_CASE("a slow refresh does not end logins with a newer token")
+{
+    Fixture f;
+    auto old_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
+    const NamespaceToken newest = EloqKV::GenerateRandomToken();
+    std::shared_ptr<EloqKV::NamespaceMetadata> newest_meta;
+    // Before the first refresh tells the cache, a second one completes and a
+    // client logs in with its token.
+    f.storage_->committed_ = [&]
+    {
+        REQUIRE(f.manager_->Set("ns", newest));
+        newest_meta = f.manager_->GetMetadataByToken(newest);
+    };
+    REQUIRE(f.manager_->Set("ns", EloqKV::GenerateRandomToken()));
+    REQUIRE(old_meta->revoked_);
+    REQUIRE_FALSE(newest_meta->revoked_);
+    REQUIRE(f.manager_->GetMetadataByToken(newest) == newest_meta);
+}
+
+TEST_CASE("a slow deletion does not end logins to a recreated namespace")
+{
+    Fixture f;
+    auto old_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
+    std::shared_ptr<EloqKV::NamespaceMetadata> new_meta;
+    // Before the deletion tells the cache, the namespace is created again and a
+    // client logs in to it.
+    f.storage_->committed_ = [&]
+    {
+        f.storage_->token_ = EloqKV::GenerateRandomToken();
+        f.storage_->id_ = "2";
+        new_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
+    };
+    REQUIRE(f.manager_->Del("ns"));
     REQUIRE(old_meta->revoked_);
     REQUIRE_FALSE(new_meta->revoked_);
     REQUIRE(f.manager_->GetMetadataByToken(f.storage_->token_) == new_meta);
@@ -165,7 +225,7 @@ TEST_CASE("a flush does not reach a namespace created again under its name")
 {
     Fixture f;
     auto old_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
-    f.manager_->RemoveMetadata("ns");
+    f.manager_->RevokeToken(f.storage_->token_);
     f.storage_->token_ = EloqKV::GenerateRandomToken();
     f.storage_->id_ = "2";
     f.storage_->epoch_ = 1;

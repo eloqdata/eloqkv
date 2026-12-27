@@ -66,8 +66,24 @@ public:
         uint64_t &epoch,
         const std::function<void(const std::string &)> &on_found) = 0;
     virtual bool Add(std::string_view ns, const NamespaceToken &token) = 0;
-    virtual bool Set(std::string_view ns, const NamespaceToken &token) = 0;
-    virtual bool Del(std::string_view ns) = 0;
+    /**
+     * @brief Gives a namespace a new token.
+     * @param ns The namespace's name.
+     * @param token The new token.
+     * @param[out] old_token The token that this call has made invalid. Not
+     * valid if there is none.
+     * @return Whether the change is stored.
+     */
+    virtual bool Set(std::string_view ns,
+                     const NamespaceToken &token,
+                     NamespaceToken &old_token) = 0;
+    /**
+     * @brief Deletes a namespace.
+     * @param ns The namespace's name.
+     * @param[out] old_token The token that this call has made invalid.
+     * @return Whether the change is stored.
+     */
+    virtual bool Del(std::string_view ns, NamespaceToken &old_token) = 0;
     virtual std::map<NamespaceToken, std::string> List() = 0;
     virtual void StartGCDaemon()
     {
@@ -92,8 +108,10 @@ public:
     ~MemoryNamespaceStorage() override = default;
 
     bool Add(std::string_view ns, const NamespaceToken &token) override;
-    bool Set(std::string_view ns, const NamespaceToken &token) override;
-    bool Del(std::string_view ns) override;
+    bool Set(std::string_view ns,
+             const NamespaceToken &token,
+             NamespaceToken &old_token) override;
+    bool Del(std::string_view ns, NamespaceToken &old_token) override;
     NamespaceToken GetToken(std::string_view ns) override;
     std::string ByToken(
         const NamespaceToken &token,
@@ -152,14 +170,12 @@ public:
      */
     void RaiseEpoch(NamespaceMetadata &meta, uint64_t epoch) const;
     /**
-     * @brief Drops the cached metadata of a namespace and marks it as revoked,
-     * which ends the login of every connection that uses it.
-     * @param ns_name The name of the namespace.
-     * @param new_token The token that is valid from now on. A client may have
-     * logged in with it already and stays logged in. Null if there is none.
+     * @brief Drops the cached metadata of a token and marks it as revoked,
+     * which ends the login of every connection that uses it. Connections that
+     * logged in to the namespace with another token are not affected.
+     * @param token A token that the storage no longer holds.
      */
-    void RemoveMetadata(std::string_view ns_name,
-                        const NamespaceToken *new_token = nullptr);
+    void RevokeToken(const NamespaceToken &token);
 
     void StartGCDaemon()
     {

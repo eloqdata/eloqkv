@@ -36,8 +36,10 @@ public:
         uint64_t &epoch,
         const std::function<void(const std::string &)> &on_found) override;
     bool Add(std::string_view ns, const NamespaceToken &token) override;
-    bool Set(std::string_view ns, const NamespaceToken &token) override;
-    bool Del(std::string_view ns) override;
+    bool Set(std::string_view ns,
+             const NamespaceToken &token,
+             NamespaceToken &old_token) override;
+    bool Del(std::string_view ns, NamespaceToken &old_token) override;
     std::map<NamespaceToken, std::string> List() override;
 
     void StartGCDaemon() override;

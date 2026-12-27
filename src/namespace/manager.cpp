@@ -37,8 +37,10 @@ bool MemoryNamespaceStorage::Add(std::string_view ns,
 }
 
 bool MemoryNamespaceStorage::Set(std::string_view ns,
-                                 const NamespaceToken &token)
+                                 const NamespaceToken &token,
+                                 NamespaceToken &old_token)
 {
+    old_token = NamespaceToken();
     return rcu_state_.Update(
         [&](StorageState &new_state) -> bool
         {
@@ -56,8 +58,9 @@ bool MemoryNamespaceStorage::Set(std::string_view ns,
                 {
                     return true;
                 }
-                new_state.token_to_ns.erase(it_ns->second);
-                new_state.ns_to_token[std::string(ns)] = token;
+                old_token = it_ns->second;
+                new_state.token_to_ns.erase(old_token);
+                it_ns->second = token;
                 new_state.token_to_ns.emplace(token, ns);
                 return true;
             }
@@ -70,15 +73,17 @@ bool MemoryNamespaceStorage::Set(std::string_view ns,
         });
 }
 
-bool MemoryNamespaceStorage::Del(std::string_view ns)
+bool MemoryNamespaceStorage::Del(std::string_view ns, NamespaceToken &old_token)
 {
+    old_token = NamespaceToken();
     return rcu_state_.Update(
         [&](StorageState &new_state) -> bool
         {
             auto it_ns = new_state.ns_to_token.find(ns);
             if (it_ns != new_state.ns_to_token.end())
             {
-                new_state.token_to_ns.erase(it_ns->second);
+                old_token = it_ns->second;
+                new_state.token_to_ns.erase(old_token);
                 new_state.ns_to_id.erase(std::string(ns));
                 new_state.ns_to_token.erase(std::string(ns));
                 return true;
@@ -162,10 +167,11 @@ bool NamespaceManager::Set(std::string_view ns, const NamespaceToken &token)
 {
     if (storage_)
     {
-        bool ok = storage_->Set(ns, token);
-        if (ok)
+        NamespaceToken old_token;
+        bool ok = storage_->Set(ns, token, old_token);
+        if (ok && old_token.valid)
         {
-            RemoveMetadata(ns, &token);
+            RevokeToken(old_token);
         }
         return ok;
     }
@@ -176,10 +182,11 @@ bool NamespaceManager::Del(std::string_view ns)
 {
     if (storage_)
     {
-        bool ok = storage_->Del(ns);
-        if (ok)
+        NamespaceToken old_token;
+        bool ok = storage_->Del(ns, old_token);
+        if (ok && old_token.valid)
         {
-            RemoveMetadata(ns);
+            RevokeToken(old_token);
         }
         return ok;
     }
@@ -310,20 +317,25 @@ void NamespaceManager::RaiseEpoch(NamespaceMetadata &meta, uint64_t epoch) const
     }
 }
 
-void NamespaceManager::RemoveMetadata(std::string_view ns_name,
-                                      const NamespaceToken *new_token)
+void NamespaceManager::RevokeToken(const NamespaceToken &token)
 {
     rcu_state_.Update(
         [&](CacheState &new_state)
         {
-            auto it = new_state.ns_metadata.find(std::string(ns_name));
-            if (it != new_state.ns_metadata.end() &&
-                (new_token == nullptr || it->second->token != *new_token))
+            auto it = new_state.token_metadata.find(token);
+            if (it == new_state.token_metadata.end())
             {
-                it->second->revoked_.store(true, std::memory_order_release);
-                new_state.token_metadata.erase(it->second->token);
-                new_state.ns_metadata.erase(it);
+                return;
             }
+            it->second->revoked_.store(true, std::memory_order_release);
+            // By now the name may belong to a newer token's entry.
+            auto ns_it = new_state.ns_metadata.find(it->second->ns_name);
+            if (ns_it != new_state.ns_metadata.end() &&
+                ns_it->second == it->second)
+            {
+                new_state.ns_metadata.erase(ns_it);
+            }
+            new_state.token_metadata.erase(it);
         });
 }
 
