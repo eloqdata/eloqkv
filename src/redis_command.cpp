@@ -22,6 +22,7 @@
 #include "redis_command.h"
 
 #include <brpc/acceptor.h>
+#include <brpc/controller.h>
 #include <butil/endpoint.h>
 #include <butil/logging.h>
 #include <ctype.h>
@@ -5223,6 +5224,32 @@ void BlockDiscardCommand::OutputResult(OutputHandler *reply) const
     // Only as child command, NOT need to output anything.
 }
 
+bool BlockingWaitEnded(uint64_t ts_expired)
+{
+    return txservice::LocalCcShards::ClockTs() > ts_expired ||
+           brpc::IsAskedToQuit();
+}
+
+/**
+ * Writes the reply of a blocking command that got no element: nil after a
+ * timeout, an error if the shutdown of the server ended the wait.
+ *
+ * @param ts_expired The end of the command's timeout in microseconds, 0 if the
+ * command did not block.
+ * @param reply Receives the reply.
+ */
+static void OutputNoElement(uint64_t ts_expired, OutputHandler *reply)
+{
+    if (txservice::LocalCcShards::ClockTs() > ts_expired)
+    {
+        reply->OnNil();
+    }
+    else
+    {
+        reply->OnError("UNBLOCKED the server is shutting down");
+    }
+}
+
 BLMoveCommand::BLMoveCommand(EloqKey &&skey,
                              BlockLPopCommand &&sour_cmd,
                              EloqKey &&dkey,
@@ -5277,8 +5304,8 @@ void BLMoveCommand::OutputResult(OutputHandler *reply) const
     if (curr_step_ == 1 && has_forwarded_ &&
         vct_cmd_ptrs_[curr_step_][0] == discard_cmd_.get())
     {
-        // expired
-        reply->OnNil();
+        // The wait ended without an element.
+        OutputNoElement(ts_expired_, reply);
         return;
     }
 
@@ -5524,7 +5551,7 @@ void BLMPopCommand::OutputResult(OutputHandler *reply) const
     }
     else
     {
-        reply->OnNil();
+        OutputNoElement(ts_expired_, reply);
     }
 }
 
