@@ -5,6 +5,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <functional>
 #include <map>
 #include <memory>
@@ -219,6 +220,31 @@ TEST_CASE("a slow deletion does not end logins to a recreated namespace")
     REQUIRE(old_meta->revoked_);
     REQUIRE_FALSE(new_meta->revoked_);
     REQUIRE(f.manager_->GetMetadataByToken(f.storage_->token_) == new_meta);
+}
+
+TEST_CASE("a change also ends logins with a token replaced elsewhere")
+{
+    const bool deletes = GENERATE(false, true);
+    Fixture f;
+    auto old_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
+
+    // Another server replaces the token, which this one does not learn.
+    f.storage_->token_ = EloqKV::GenerateRandomToken();
+    REQUIRE_FALSE(old_meta->revoked_);
+
+    REQUIRE((deletes ? f.manager_->Del("ns")
+                     : f.manager_->Set("ns", EloqKV::GenerateRandomToken())));
+    REQUIRE(old_meta->revoked_);
+    REQUIRE(f.manager_->GetMetadataByToken(old_meta->token) == nullptr);
+}
+
+TEST_CASE("setting the same token again ends no login")
+{
+    Fixture f;
+    auto meta = f.manager_->GetMetadataByToken(f.storage_->token_);
+    REQUIRE(f.manager_->Set("ns", f.storage_->token_));
+    REQUIRE_FALSE(meta->revoked_);
+    REQUIRE(f.manager_->GetMetadataByToken(meta->token) == meta);
 }
 
 TEST_CASE("a flush does not reach a namespace created again under its name")

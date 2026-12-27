@@ -114,7 +114,9 @@ deletions reach WAL/checkpoint/store paths like ordinary writes.
   token again in its own transaction. If it was replaced or deleted, the flush
   fails and the connections with that token have to log in again.
 - When a server finds that the token of a connection is no longer valid, the
-  connection has to log in again.
+  connection has to log in again. A refresh or deletion ends the logins on the
+  server that runs it, including those with a token that was already replaced
+  through another server.
 - A login ends before the connection's next command. A command that is running or
   blocked when the token is revoked still finishes, and subscriptions stay:
   Pub/Sub channels do not belong to a namespace.
