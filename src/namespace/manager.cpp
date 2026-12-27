@@ -165,7 +165,7 @@ bool NamespaceManager::Set(std::string_view ns, const NamespaceToken &token)
         bool ok = storage_->Set(ns, token);
         if (ok)
         {
-            RemoveMetadata(ns);
+            RemoveMetadata(ns, &token);
         }
         return ok;
     }
@@ -286,6 +286,7 @@ std::shared_ptr<NamespaceMetadata> NamespaceManager::CacheMetadata(
             auto [ns_it, inserted] = new_state.ns_metadata.try_emplace(ns_name);
             if (!inserted)
             {
+                ns_it->second->revoked_.store(true, std::memory_order_release);
                 new_state.token_metadata.erase(ns_it->second->token);
             }
             ns_it->second = meta;
@@ -309,14 +310,17 @@ void NamespaceManager::RaiseEpoch(NamespaceMetadata &meta, uint64_t epoch) const
     }
 }
 
-void NamespaceManager::RemoveMetadata(std::string_view ns_name)
+void NamespaceManager::RemoveMetadata(std::string_view ns_name,
+                                      const NamespaceToken *new_token)
 {
     rcu_state_.Update(
         [&](CacheState &new_state)
         {
             auto it = new_state.ns_metadata.find(std::string(ns_name));
-            if (it != new_state.ns_metadata.end())
+            if (it != new_state.ns_metadata.end() &&
+                (new_token == nullptr || it->second->token != *new_token))
             {
+                it->second->revoked_.store(true, std::memory_order_release);
                 new_state.token_metadata.erase(it->second->token);
                 new_state.ns_metadata.erase(it);
             }

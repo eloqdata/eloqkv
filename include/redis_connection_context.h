@@ -124,6 +124,7 @@ public:
     std::string ns{kDefaultNamespace};
     std::string ns_id{""};
     std::shared_ptr<NamespaceMetadata> ns_meta{nullptr};
+    uint64_t ns_epoch_{0};  ///< The epoch that ns_id was built with.
 
     int64_t connect_time_us{0};
     size_t scan_cursor_cnt{0};
@@ -148,6 +149,29 @@ public:
     uint64_t UpdateBucketScanCursor();
 
     BucketScanCursor *FindBucketScanCursor(uint64_t cursor_id);
+
+    /**
+     * Binds the connection to a namespace. The scan positions of a different
+     * namespace are forgotten.
+     *
+     * @param meta The namespace's metadata, or nullptr for the default
+     * namespace.
+     */
+    void EnterNamespace(std::shared_ptr<NamespaceMetadata> meta);
+
+    /**
+     * Ends the client's login. Queued commands are dropped, an open transaction
+     * is aborted, and scan positions are forgotten. Subscriptions to channels
+     * stay: channels do not belong to a namespace.
+     */
+    void LogOut();
+
+    /**
+     * Brings the namespace's key prefix up to date, because a FLUSHDB on
+     * another connection may have advanced the epoch.
+     */
+    void RefreshNamespacePrefix();
+
     // <db_id, <cursor_id, cursor>
     std::unordered_map<int, std::unique_ptr<BucketScanCursor>>
         bucket_scan_cursors;

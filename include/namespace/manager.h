@@ -37,6 +37,12 @@ struct NamespaceMetadata
     std::string encoded_id;
     NamespaceToken token;
     std::atomic<uint64_t> epoch{1};
+    /**
+     * Set once the token is replaced or the namespace is deleted, and never
+     * cleared. A connection that entered the namespace with this object must
+     * log in again.
+     */
+    std::atomic<bool> revoked_{false};
 };
 
 class INamespaceStorage
@@ -143,7 +149,15 @@ public:
      * @param epoch The new epoch.
      */
     void RaiseEpoch(NamespaceMetadata &meta, uint64_t epoch) const;
-    void RemoveMetadata(std::string_view ns_name);
+    /**
+     * @brief Drops the cached metadata of a namespace and marks it as revoked,
+     * which ends the login of every connection that uses it.
+     * @param ns_name The name of the namespace.
+     * @param new_token The token that is valid from now on. A client may have
+     * logged in with it already and stays logged in. Null if there is none.
+     */
+    void RemoveMetadata(std::string_view ns_name,
+                        const NamespaceToken *new_token = nullptr);
 
     void StartGCDaemon()
     {

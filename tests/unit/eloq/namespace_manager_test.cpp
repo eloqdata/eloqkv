@@ -144,6 +144,21 @@ TEST_CASE("connections with the new token replace those with the old one")
     REQUIRE(new_meta != old_meta);
     REQUIRE(f.manager_->GetMetadataByToken(old_token) == nullptr);
     REQUIRE(f.manager_->GetMetadataByToken(f.storage_->token_) == new_meta);
+    REQUIRE(old_meta->revoked_);
+    REQUIRE_FALSE(new_meta->revoked_);
+}
+
+TEST_CASE("a new token ends the logins with the old one only")
+{
+    Fixture f;
+    auto old_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
+    f.storage_->token_ = EloqKV::GenerateRandomToken();
+    auto new_meta = f.manager_->GetMetadataByToken(f.storage_->token_);
+    // The refresh that set the new token tells the cache only now.
+    REQUIRE(f.manager_->Set("ns", f.storage_->token_));
+    REQUIRE(old_meta->revoked_);
+    REQUIRE_FALSE(new_meta->revoked_);
+    REQUIRE(f.manager_->GetMetadataByToken(f.storage_->token_) == new_meta);
 }
 
 TEST_CASE("a flush does not reach a namespace created again under its name")
