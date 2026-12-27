@@ -72,8 +72,11 @@ from waiting:
 4. The multi-object command selects the winning key, discards the other parked
    requests, and performs the actual pop (and destination push for move
    commands) before committing.
-5. Timeout or failure sends discard operations that remove parked requests and
-   complete the client request without a data mutation.
+5. Timeout, server shutdown or failure sends discard operations that remove
+   parked requests and complete the client request without a data mutation. The
+   reply is nil after a timeout and an `UNBLOCKED` error after a shutdown,
+   which would otherwise wait for the command: brpc closes the listener only
+   after the running commands have replied.
 
 The client bthread waits on the transaction request while yielding scheduler
 capacity. The transaction state machine remains heap-owned and is periodically

@@ -2923,6 +2923,16 @@ struct BlockDiscardCommand : public ListCommand
     }
 };
 
+/**
+ * Tells whether a blocked command has to stop waiting: its timeout has passed,
+ * or the server was asked to quit. The server closes only after every running
+ * command has replied, so a command that waits longer keeps it from stopping.
+ *
+ * @param ts_expired The end of the command's timeout in microseconds.
+ * @return True if the command must not wait any longer.
+ */
+bool BlockingWaitEnded(uint64_t ts_expired);
+
 struct BLMoveCommand : public RedisMultiObjectCommand
 {
 public:
@@ -2959,7 +2969,7 @@ public:
             return false;
         }
 
-        return txservice::LocalCcShards::ClockTs() > ts_expired_;
+        return BlockingWaitEnded(ts_expired_);
     }
 
     uint32_t NumOfFinishBlockCommands() const override
@@ -3031,7 +3041,7 @@ public:
             return false;
         }
 
-        return txservice::LocalCcShards::ClockTs() > ts_expired_;
+        return BlockingWaitEnded(ts_expired_);
     }
 
     uint32_t NumOfFinishBlockCommands() const override
